@@ -106,7 +106,7 @@ const METHOD_OVERRIDES = [
     name: '追加',
     pageId: '关键字/数组',
     displayReceiver: '数组',
-    signature: '列表.追加(元素)',
+    signature: '数组.追加(元素)',
     summary: '在数组末尾追加一个元素；容量不足自动扩容。',
     heading: '数组',
   },

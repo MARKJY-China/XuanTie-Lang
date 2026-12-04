@@ -48,33 +48,12 @@ function parseTable(type, file) {
   return out
 }
 
-// 数组/字典:文档无表格,按 数组.md「追加/删/插/找/含?/连接」与 字典.md「获取/包含?/键集/值集/删」维护
-const STATIC = {
-  数组: [
-    ['追加', false, '尾部追加一个元素'],
-    ['删', false, '按下标删除元素'],
-    ['插', false, '按下标插入元素'],
-    ['找', false, '查找元素下标,找不到 -1'],
-    ['含?', false, '是否包含某元素,返回布尔'],
-    ['连接', false, '与另一数组拼接,返回新数组'],
-    ['长度', true, '元素个数'],
-  ],
-  字典: [
-    ['获取', false, '按键取值;键不存在返回 空'],
-    ['包含?', false, '是否含某键,返回布尔'],
-    ['键集', true, '全部键组成的数组(也可属性写法 典.键集)'],
-    ['值集', true, '全部值组成的数组(也可属性写法 典.值集)'],
-    ['删', false, '按键删除条目'],
-    ['长度', true, '条目个数'],
-  ],
-}
-
+// 数组/字典:以 GUIDE/关键字 的「内置方法」表格为准(issue #203:文档与 LSP 同源)
 const tables = {
   字: parseTable('字', '字符串.md'),
   字节: parseTable('字节', '字节.md'),
-}
-for (const [type, items] of Object.entries(STATIC)) {
-  tables[type] = new Map(items.map(([name, isConst, desc]) => [name, { desc, isConst }]))
+  数组: parseTable('数组', '数组.md'),
+  字典: parseTable('字典', '字典.md'),
 }
 
 const typeOrder = ['字', '字节', '数组', '字典']

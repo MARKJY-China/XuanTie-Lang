@@ -1,0 +1,19 @@
+compile_ok=True
+exit=0
+params>=1: 真
+arg0: 真
+missing: 真
+missingValue: 真
+hasMissing: 假
+selfFile: 真
+selfDir: 假
+dotDir: 真
+dotFile: 假
+info存在: 真
+info是文件: 真
+info是目录: 假
+info类型: 文件
+info错误码: 0
+pop: 4
+join: 9-2-3
+len: 3

@@ -387,6 +387,11 @@ void xt_init();
 /// 初始化并获取命令行参数
 void xt_init_args(int argc, char** argv);
 XTValue xt_get_args();
+/// 系统.参数个数/取参数/取参数值/有参数?(内置命令行参数封装)
+XTValue xt_sys_arg_count(XTValue unused);
+XTValue xt_sys_arg_at(XTValue index_val);
+XTValue xt_sys_arg_value(XTValue key_val);
+XTValue xt_sys_arg_has(XTValue key_val);
 
 /// 打印各种类型的值到标准输出
 void xt_print_int(int64_t val);
@@ -677,6 +682,11 @@ XTValue xt_file_read(XTValue path);
 /// 写入内容到文件，返回 Result 包装的布尔值
 XTValue xt_file_write(XTValue path, XTValue content);
 XTValue xt_file_exists(XTValue path);
+/// 文件.信息(路径) → 字典 {存在,是文件,是目录,类型,错误码,错误}
+XTValue xt_file_info(XTValue path_val);
+/// 文件.是文件?/是目录?(精确类型判定;不存在均为假)
+XTValue xt_file_is_file(XTValue path_val);
+XTValue xt_file_is_dir(XTValue path_val);
 
 // --- 算术与位运算接口 (用于 Fallback/多态/重载支持) ---
 XTValue xt_rt_add(XTValue a, XTValue b);

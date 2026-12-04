@@ -572,6 +572,109 @@ XTValue xt_get_args() {
     return g_xt_args;
 }
 
+static XTString* xt_arg_string_at(size_t index) {
+    if (g_xt_args == XT_NULL || !xt_is_real_ptr(g_xt_args)) return NULL;
+    XTObject* obj = (XTObject*)g_xt_args;
+    if (obj->type_id != XT_TYPE_ARRAY) return NULL;
+    XTArray* arr = (XTArray*)g_xt_args;
+    if (index >= arr->length) return NULL;
+    XTValue v = (XTValue)arr->elements[index];
+    if (!xt_is_real_ptr(v) || ((XTObject*)v)->type_id != XT_TYPE_STRING) return NULL;
+    return (XTString*)v;
+}
+
+static XTString* xt_arg_key(XTValue key_val) {
+    if (!xt_is_real_ptr(key_val)) return NULL;
+    if (((XTObject*)key_val)->type_id != XT_TYPE_STRING) return NULL;
+    XTString* key = (XTString*)key_val;
+    if (!key->data) return NULL;
+    const char* p = key->data;
+    while (*p == '-') p++;
+    if (*p == '\0') return NULL;
+    return xt_string_new(p);
+}
+
+// 系统.参数个数() → 整(含第 0 项程序自身路径)
+XTValue xt_sys_arg_count(XTValue unused) {
+    (void)unused;
+    if (g_xt_args == XT_NULL) return XT_FROM_INT(0);
+    return XT_FROM_INT((int64_t)xt_array_length(g_xt_args));
+}
+
+// 系统.取参数(序号) → 字;0 为程序自身路径,越界/非串返空串
+XTValue xt_sys_arg_at(XTValue index_val) {
+    int64_t index = xt_to_int(index_val);
+    if (index < 0) return (XTValue)xt_string_new("");
+    XTString* hit = xt_arg_string_at((size_t)index);
+    return (XTValue)xt_string_new(hit ? hit->data : "");
+}
+
+// 系统.取参数值(名称) → 字;支持 --名=值 / --名 值 / 名=值
+XTValue xt_sys_arg_value(XTValue key_val) {
+    XTString* key = xt_arg_key(key_val);
+    if (!key) return (XTValue)xt_string_new("");
+    size_t n = xt_array_length(g_xt_args);
+    const char* k = key->data;
+    size_t klen = strlen(k);
+    XTString* found = NULL;
+    for (size_t i = 1; i < n && !found; i++) {
+        XTString* a = xt_arg_string_at(i);
+        if (!a || !a->data) continue;
+        const char* p = a->data;
+        size_t plen = strlen(p);
+        // --键=值 / 键=值
+        const char* eq = strchr(p, '=');
+        if (eq) {
+            size_t keylen = (size_t)(eq - p);
+            const char* start = p;
+            if (keylen > 0 && start[0] == '-') { start++; keylen--; if (keylen > 0 && start[0] == '-') { start++; keylen--; } }
+            if (keylen == klen && strncmp(start, k, klen) == 0) {
+                found = xt_string_new(eq + 1);
+                break;
+            }
+        }
+        // --键 / 键 后跟一个值
+        if (plen == klen + 2 && p[0] == '-' && p[1] == '-' && strncmp(p + 2, k, klen) == 0) {
+            XTString* next = xt_arg_string_at(i + 1);
+            if (next && next->data && next->data[0] != '-') { found = xt_string_new(next->data); break; }
+        }
+        if (plen == klen + 1 && p[0] == '-' && strncmp(p + 1, k, klen) == 0) {
+            XTString* next = xt_arg_string_at(i + 1);
+            if (next && next->data && next->data[0] != '-') { found = xt_string_new(next->data); break; }
+        }
+    }
+    xt_release((XTValue)key);
+    return (XTValue)(found ? found : xt_string_new(""));
+}
+
+// 系统.有参数?(名称) → 布尔
+XTValue xt_sys_arg_has(XTValue key_val) {
+    XTString* key = xt_arg_key(key_val);
+    if (!key) return XT_FALSE;
+    size_t n = xt_array_length(g_xt_args);
+    const char* k = key->data;
+    size_t klen = strlen(k);
+    int hit = 0;
+    for (size_t i = 1; i < n && !hit; i++) {
+        XTString* a = xt_arg_string_at(i);
+        if (!a || !a->data) continue;
+        const char* p = a->data;
+        size_t plen = strlen(p);
+        if (plen == klen + 2 && p[0] == '-' && p[1] == '-' && strncmp(p + 2, k, klen) == 0) { hit = 1; break; }
+        if (plen == klen + 1 && p[0] == '-' && strncmp(p + 1, k, klen) == 0) { hit = 1; break; }
+        const char* eq = strchr(p, '=');
+        if (eq) {
+            size_t keylen = (size_t)(eq - p);
+            const char* start = p;
+            if (keylen > 0 && start[0] == '-') { start++; keylen--; if (keylen > 0 && start[0] == '-') { start++; keylen--; } }
+            if (keylen == klen && strncmp(start, k, klen) == 0) { hit = 1; break; }
+        }
+    }
+    xt_release((XTValue)key);
+    return hit ? XT_TRUE : XT_FALSE;
+}
+
+
 /**
  * @brief 获取当前工作目录(CWD)的绝对路径 (供玄铁代码调用)
  *
@@ -3498,6 +3601,124 @@ XTValue xt_file_exists(XTValue path_val) {
     return stat(path->data, &st) == 0 ? XT_TRUE : XT_FALSE;
 #endif
     return XT_FALSE;
+}
+
+
+// 路径状态探查(文件.信息/是文件?/是目录? 共用)。返回 0 成功,否则 errno。
+static int xt_path_stat(const char* utf8_path, int* is_dir, int* is_reg) {
+    *is_dir = 0;
+    *is_reg = 0;
+    if (!utf8_path) return EINVAL;
+#ifdef _WIN32
+    wchar_t* wpath = xt_utf8_to_utf16(utf8_path);
+    if (!wpath) return EINVAL;
+    struct _stat64 st;
+    int rc = _wstat64(wpath, &st);
+    int err = errno;
+    free(wpath);
+    if (rc != 0) return err ? err : ENOENT;
+    *is_dir = (st.st_mode & _S_IFDIR) != 0;
+    *is_reg = (st.st_mode & _S_IFREG) != 0;
+    return 0;
+#else
+    struct stat st;
+    if (stat(utf8_path, &st) != 0) return errno ? errno : ENOENT;
+    *is_dir = S_ISDIR(st.st_mode);
+    *is_reg = S_ISREG(st.st_mode);
+    return 0;
+#endif
+}
+
+// 目标路径的父目录是否存在:用于区分「路径本身不存在」与「父目录不存在」
+static int xt_parent_exists(const char* utf8_path) {
+    if (!utf8_path || !*utf8_path) return 0;
+    size_t len = strlen(utf8_path);
+    char* parent = (char*)malloc(len + 1);
+    if (!parent) return 0;
+    memcpy(parent, utf8_path, len + 1);
+    size_t cut = len;
+    while (cut > 1 && parent[cut - 1] != '/' && parent[cut - 1] != '\\') cut--;
+    if (cut <= 1) {
+        free(parent);
+        // 无上级目录:相对当前目录,视为存在
+        return 1;
+    }
+    parent[cut] = '\0';
+    int is_dir = 0, is_reg = 0;
+    int exists = xt_path_stat(parent, &is_dir, &is_reg) == 0 && is_dir;
+    free(parent);
+    return exists;
+}
+
+static void xt_dict_set_cstr(XTValue dict, const char* key, const char* value) {
+    XTValue k = (XTValue)xt_string_new(key);
+    XTValue v = (XTValue)xt_string_new(value ? value : "");
+    xt_dict_set(dict, k, v);
+    xt_release(k);
+    xt_release(v);
+}
+
+static void xt_dict_set_int(XTValue dict, const char* key, int64_t value) {
+    XTValue k = (XTValue)xt_string_new(key);
+    xt_dict_set(dict, k, XT_FROM_INT(value));
+    xt_release(k);
+}
+
+static void xt_dict_set_bool(XTValue dict, const char* key, int value) {
+    XTValue k = (XTValue)xt_string_new(key);
+    xt_dict_set(dict, k, value ? XT_TRUE : XT_FALSE);
+    xt_release(k);
+}
+
+// 文件.信息(路径) → 字典:
+//   存在/是文件/是目录/类型/错误码/错误
+// 错误码来自 stat(2) 的 errno;父目录不存在与目标不存在分开描述。
+XTValue xt_file_info(XTValue path_val) {
+    XTValue dict = xt_dict_new(12);
+    if (!xt_is_real_ptr(path_val) || ((XTObject*)path_val)->type_id != XT_TYPE_STRING) {
+        xt_dict_set_bool(dict, "存在", 0);
+        xt_dict_set_bool(dict, "是文件", 0);
+        xt_dict_set_bool(dict, "是目录", 0);
+        xt_dict_set_cstr(dict, "类型", "不存在");
+        xt_dict_set_int(dict, "错误码", EINVAL);
+        xt_dict_set_cstr(dict, "错误", "路径无效");
+        return dict;
+    }
+    XTString* path = (XTString*)path_val;
+    int is_dir = 0, is_reg = 0;
+    int err = xt_path_stat(path->data, &is_dir, &is_reg);
+    if (err == 0) {
+        xt_dict_set_bool(dict, "存在", 1);
+        xt_dict_set_bool(dict, "是文件", is_reg);
+        xt_dict_set_bool(dict, "是目录", is_dir);
+        xt_dict_set_cstr(dict, "类型", is_reg ? "文件" : (is_dir ? "目录" : "其他"));
+        xt_dict_set_int(dict, "错误码", 0);
+        xt_dict_set_cstr(dict, "错误", "");
+        return dict;
+    }
+    char msg[256];
+    const char* reason = xt_parent_exists(path->data) ? "目标不存在" : "父目录不存在";
+    snprintf(msg, sizeof(msg), "%s (错误码 %d: %s)", reason, err, strerror(err));
+    xt_dict_set_bool(dict, "存在", 0);
+    xt_dict_set_bool(dict, "是文件", 0);
+    xt_dict_set_bool(dict, "是目录", 0);
+    xt_dict_set_cstr(dict, "类型", "不存在");
+    xt_dict_set_int(dict, "错误码", err);
+    xt_dict_set_cstr(dict, "错误", msg);
+    return dict;
+}
+
+// 文件.是文件?/是目录?:只做精确类型判定,不存在/无权限均返假
+XTValue xt_file_is_file(XTValue path_val) {
+    if (!xt_is_real_ptr(path_val) || ((XTObject*)path_val)->type_id != XT_TYPE_STRING) return XT_FALSE;
+    int is_dir = 0, is_reg = 0;
+    return xt_path_stat(((XTString*)path_val)->data, &is_dir, &is_reg) == 0 && is_reg ? XT_TRUE : XT_FALSE;
+}
+
+XTValue xt_file_is_dir(XTValue path_val) {
+    if (!xt_is_real_ptr(path_val) || ((XTObject*)path_val)->type_id != XT_TYPE_STRING) return XT_FALSE;
+    int is_dir = 0, is_reg = 0;
+    return xt_path_stat(((XTString*)path_val)->data, &is_dir, &is_reg) == 0 && is_dir ? XT_TRUE : XT_FALSE;
 }
 
 // --- 字节流 (Bytes) 实现 ---

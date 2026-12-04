@@ -44,7 +44,7 @@ export class Runner {
   }
 
 
-  async runFile(path: string): Promise<void> {
+  async runFile(path: string, args: string[] = []): Promise<void> {
     const xtc = await resolveXtc();
     if (!xtc) {
       throw new Error('未找到 xtc:请在设置里配置 xtc.exe 路径,或把它加入 PATH');
@@ -52,14 +52,17 @@ export class Runner {
     const cwd = this.getWorkspace() || dirname(path);
     const pao = await backend.toolPaoSupport(xtc).catch(() => false);
     if (pao) {
-      await this.term.runCommand(`运行 · ${basename(path)}`, cwd, xtc, ['pao', path], undefined, 'output');
+      const paoArgs = ['pao', path];
+      if (args.length > 0) paoArgs.push('--', ...args);
+      await this.term.runCommand(`运行 · ${basename(path)}`, cwd, xtc, paoArgs, undefined, 'output');
       return;
     }
     const cache = await backend.runCacheDir();
     const out = backend.joinPath(cache, `foundry_${Date.now()}.exe`);
+    const runArgs = args.map((a) => ' ' + psQuote(a)).join('');
     const cmd =
       `& ${psQuote(xtc)} tie ${psQuote(path)} -sc ${psQuote(out)}` +
-      `; if ($LASTEXITCODE -eq 0) { & ${psQuote(out)} }`;
+      `; if ($LASTEXITCODE -eq 0) { & ${psQuote(out)}${runArgs} }`;
     await this.term.runCommand(
       `运行 · ${basename(path)}(tie+运行)`,
       cwd,

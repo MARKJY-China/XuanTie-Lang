@@ -2307,6 +2307,57 @@ function toggleRun(): void {
   void runActive();
 }
 
+/** 解析运行参数文本(空格分隔,双/单引号可包裹带空格参数) */
+function parseRunArgs(input: string): string[] {
+  const out: string[] = [];
+  let cur = '';
+  let quote = '';
+  let escaped = false;
+  for (const ch of input) {
+    if (escaped) {
+      cur += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\' && quote !== "'") {
+      escaped = true;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = '';
+      else cur += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === ' ' || ch === '\t' || ch === '\n') {
+      if (cur) {
+        out.push(cur);
+        cur = '';
+      }
+      continue;
+    }
+    cur += ch;
+  }
+  if (escaped) cur += '\\';
+  if (cur) out.push(cur);
+  return out;
+}
+
+async function runArgsModal(): Promise<void> {
+  const cur = getSettings().runArgs ?? '';
+  const next = await promptText('运行参数', '传给程序的命令行参数(可用引号包裹空格)', cur);
+  if (next === null) return;
+  try {
+    await saveSettings({ ...getSettings(), runArgs: next });
+    showToast(next.trim() ? '运行参数已保存' : '运行参数已清空', 'ok');
+  } catch (err) {
+    showToast(`保存运行参数失败: ${String(err)}`, 'err');
+  }
+}
+
 async function runActive(): Promise<void> {
   const p = tabs.getActivePath();
   if (!p) {
@@ -2327,7 +2378,7 @@ async function runActive(): Promise<void> {
     // 程序运行结果进「输出」栏,不和普通终端混(用户明确要求)
     setBottomTab('output');
     term.fitOutput();
-    await runner.runFile(p);
+    await runner.runFile(p, parseRunArgs(getSettings().runArgs ?? ''));
   } catch (err) {
     showToast(String(err), 'err');
   }
@@ -3471,6 +3522,7 @@ function bindUi(): void {
         items: [
           { act: 'build-file', label: '编译当前文件', shortcut: 'Ctrl+Shift+B' },
           { act: 'build-project', label: '编译整个项目' },
+          { act: 'run-args', label: '设置运行参数…' },
         ],
       },
       {
@@ -3546,6 +3598,8 @@ function bindUi(): void {
         void buildCurrent();
       } else if (act === 'build-project') {
         void buildProject();
+      } else if (act === 'run-args') {
+        void runArgsModal();
       } else if (act === 'term-new') {
         if (!workspace) {
           showToast('先打开工程文件夹再新建终端', 'err');

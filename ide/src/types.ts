@@ -126,6 +126,8 @@ export interface AppSettings {
   editor: { fontSize: number; fontFamily: string };
   // 导入的外部字体(已复制到应用数据目录);fontFamily 存选项族名
   importedFonts?: { family: string; path: string }[];
+  // 运行当前文件时传给程序的命令行参数(空格分隔,支持引号)
+  runArgs?: string;
   // 整窗显示比例(1 = 100%)
   zoom: number;
   theme: 'dark' | 'light';

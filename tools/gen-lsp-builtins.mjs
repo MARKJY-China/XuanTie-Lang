@@ -15,7 +15,9 @@ const KW = join(ROOT, 'GUIDE', '关键字')
 const LSP = join(ROOT, 'lsp', 'xt_lsp.xt')
 const START = '// <<LSP内置库成员 生成区开始'
 const END = '// <<LSP内置库成员 生成区结束>>'
-const PRIORITY = ['时', '文件', '数学', '系统', '网络', '通道', '线程', '池', '字符', '数组', '字典']
+const PRIORITY = ['时', '文件', '数学', '系统', '网络', '通道', '线程', '池', '字符']
+// 类型词不是可调命名空间:文档里用 数组.长度 只是记法,不能补全 数组. 后成员
+const NON_MODULE = new Set(['数组', '字典', '字', '字节', '整', '小数', '布尔', '结果', '任务'])
 
 const esc = (s) => String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\r?\n/g, ' ').trim()
 
@@ -32,7 +34,7 @@ function main() {
       const dot = call.indexOf('.')
       if (dot <= 0) continue
       const ns = call.slice(0, dot)
-      if (ns !== mod) continue // 只收「本命名空间」的成员,避免把别的模块行算进来
+      if (ns !== mod || NON_MODULE.has(ns)) continue // 只收「本命名空间」的成员,避免把别的模块行算进来
       const rest = call.slice(dot + 1)
       const member = rest.split('(')[0].trim()
       if (!member) continue
