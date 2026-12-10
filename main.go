@@ -301,14 +301,14 @@ func main() {
 
 		var bridgeObj string
 		if useRender {
-			bridgeObj = strings.TrimSuffix(filename, ".xt") + "_bridge.o"
-			bridgeArgs := []string{"-target", c.TargetTriple(), "-c", renderBridgeC,
-				"-o", bridgeObj, "-I", raylibInclude, "-Og"}
-			if out, err := exec.Command(cc, bridgeArgs...).CombinedOutput(); err != nil {
-				fmt.Printf("渲染桥编译失败: %v\n", err)
-				fmt.Printf("错误详情: %s\n", string(out))
+			// issue #202: 与 XTC 对齐——桥同目录 渲染桥.o 不比 渲染桥.c 旧就直接链接，
+			// 否则现场编译进 ASCII 缓存目录（稳定命名），不再每次往源码目录写 <源>_bridge.o。
+			obj, bridgeErr := prepareBridgeObject(renderBridgeC, raylibInclude, cc, c.TargetTriple())
+			if bridgeErr != nil {
+				fmt.Printf("%v\n", bridgeErr)
 				os.Exit(1)
 			}
+			bridgeObj = obj
 		}
 
 		outputName := strings.TrimSuffix(filepath.Base(filename), ".xt")
@@ -344,7 +344,31 @@ func main() {
 		netC := filepath.Join(runtimeDir, "xt_net.c")
 		tlsC := filepath.Join(runtimeDir, "xt_tls.c")
 		processC := filepath.Join(runtimeDir, "xt_process.c")
-		gccArgs := []string{objFile, rtC, threadpoolC, netC, tlsC, processC, "-o", outputName}
+		// issue #202: 链接输入里的非 ASCII 路径（程序目标文件 .o / 渲染桥 .o / raylib .a）
+		// 先中转进 ASCII 缓存目录。gcc/ld 是窄字符程序，argv 中的中文路径在部分区域设置下会
+		// 被按 ANSI 码页解成 '?'；中转失败即明确报错退出，绝不把含非 ASCII 的原路径交给链接器。
+		linkObjFile, err := relayLinkInputForASCII(objFile, "程序目标文件")
+		if err != nil {
+			fmt.Printf("错误: %v\n", err)
+			os.Exit(1)
+		}
+		linkBridgeObj := ""
+		linkRaylibA := ""
+		if useRender {
+			linkBridgeObj, err = relayLinkInputForASCII(bridgeObj, "渲染桥对象")
+			if err != nil {
+				fmt.Printf("错误: %v\n", err)
+				os.Exit(1)
+			}
+			if fileExists(raylibA) {
+				linkRaylibA, err = relayLinkInputForASCII(raylibA, "raylib 静态库")
+				if err != nil {
+					fmt.Printf("错误: %v\n", err)
+					os.Exit(1)
+				}
+			}
+		}
+		gccArgs := []string{linkObjFile, rtC, threadpoolC, netC, tlsC, processC, "-o", outputName}
 		if targetOS == "windows" {
 			// Windows: TLS(Schannel 实现在 xt_tls.c) + WinSock + 安全库
 			gccArgs = append(gccArgs, "-lshell32", "-lws2_32", "-lsecur32")
@@ -355,16 +379,16 @@ func main() {
 		if useRender {
 			switch targetOS {
 			case "windows":
-				gccArgs = append(gccArgs, bridgeObj, raylibA, "-lopengl32", "-lgdi32", "-lwinmm", "-limm32")
+				gccArgs = append(gccArgs, linkBridgeObj, linkRaylibA, "-lopengl32", "-lgdi32", "-lwinmm", "-limm32")
 			case "darwin":
-				gccArgs = append(gccArgs, bridgeObj, raylibA, "-framework", "Cocoa", "-framework", "OpenGL", "-framework", "IOKit", "-framework", "CoreVideo")
+				gccArgs = append(gccArgs, linkBridgeObj, linkRaylibA, "-framework", "Cocoa", "-framework", "OpenGL", "-framework", "IOKit", "-framework", "CoreVideo")
 			case "linux":
 				if linux捆绑库 {
 					// 捆绑 libraylib.linux-<arch>.a(GLFW Wayland+X11 双后端,issue #60)——优先于系统库
-					gccArgs = append(gccArgs, bridgeObj, raylibA, "-lGL", "-lm", "-lpthread", "-ldl", "-lrt", "-lX11")
+					gccArgs = append(gccArgs, linkBridgeObj, linkRaylibA, "-lGL", "-lm", "-lpthread", "-ldl", "-lrt", "-lX11")
 				} else {
 					// 无捆绑库:链系统 raylib(需已安装 raylib 包,如 pacman -S raylib;issue #59)
-					gccArgs = append(gccArgs, bridgeObj, "-lraylib", "-lGL", "-lm", "-lpthread", "-ldl", "-lrt", "-lX11")
+					gccArgs = append(gccArgs, linkBridgeObj, "-lraylib", "-lGL", "-lm", "-lpthread", "-ldl", "-lrt", "-lX11")
 				}
 			}
 		}
@@ -380,9 +404,9 @@ func main() {
 		}
 
 		os.Remove(objFile)
-		if bridgeObj != "" {
-			os.Remove(bridgeObj)
-		}
+		// 注意: 渲染桥对象不再删除——它要么是发行包/铁铺包里的预编译 渲染桥.o（删除会破坏安装），
+		// 要么是临时缓存目录里的稳定缓存对象（issue #202）。旧行为每次编译后删除现场编的 _bridge.o；
+		// 现在桥对象由“预编译优先 + 缓存”持有，删除它会同时毁掉预编译产物与缓存复用语义。
 
 		fmt.Printf("原生编译完成: %s\n", outputName)
 		return

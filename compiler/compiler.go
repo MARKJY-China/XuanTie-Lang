@@ -456,7 +456,8 @@ func (c *GoCompiler) writeHeader() {
 	c.output.WriteString("\t\tif len(args) > 0 { if ms, ok := args[0].(int64); ok { time.Sleep(time.Duration(ms) * time.Millisecond) } }\n")
 	c.output.WriteString("\t\treturn nil\n")
 	c.output.WriteString("\t},\n")
-	c.output.WriteString("\t\"现\": func(args []interface{}) interface{} { return time.Now().UnixNano() / 1e6 },\n")
+	// issue #182：时.现 统一为 Unix 秒（原为 Unix 毫秒，与 runtime xt_time_now/文档差 1000 倍）。
+	c.output.WriteString("\t\"现\": func(args []interface{}) interface{} { return time.Now().Unix() },\n")
 	c.output.WriteString("}\n\n")
 
 	c.output.WriteString("var 外 = map[string]interface{}{\n")

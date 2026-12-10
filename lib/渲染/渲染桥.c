@@ -2082,16 +2082,34 @@ void XT_UnloadMusicStream(uintptr_t mus) {
 // ============================================================
 // 字体 —— 支持自定义 TTF/OTC 字形
 // 使用静态数组存储，返回整数索引（标记为 XT 整数）避免被 GC 误判
+// 槽位池 + used 标记（同纹理/音效池）：释字体 清槽后槽位可复用，
+// 已卸载句柄再被绘制/测量/释放一律按无效句柄空操作（issue #197）。
 // ============================================================
 
-static Font xt_font_pool[8];
-static int  xt_font_count = 0;
+#define XT_FONT_MAX 8
+static Font xt_font_pool[XT_FONT_MAX];
+static int  xt_font_used[XT_FONT_MAX];
+static int  xt_font_warned = 0;
 
-// 辅助：从 XT 值提取 Font 指针
+// 分配空闲槽位；池满返回 -1 并向 stderr 提示一次（对齐纹理池 #103 的明确报错先例）。
+// 只探测不置 used：桥调用都在主线程，真正置位在加载成功时完成，失败路径无需回滚。
+static int xt_font_alloc(void) {
+    for (int i = 0; i < XT_FONT_MAX; i++) if (!xt_font_used[i]) return i;
+    if (!xt_font_warned) {
+        xt_font_warned = 1;
+        fprintf(stderr,
+                "[渲染库][警告] 字体池已满(%d 个同时驻留),本次加载返回 0;"
+                "请先 释字体 释放不再使用的字体\n", XT_FONT_MAX);
+    }
+    return -1;
+}
+
+// 辅助：从 XT 值提取 Font 指针；已卸载/非法句柄返回 NULL
 static Font* xt_get_font(uintptr_t fontVal) {
     if (!IS_INT(fontVal)) return NULL;
     int64_t idx = XT_TO_INT(fontVal);
-    if (idx < 1 || idx > xt_font_count) return NULL;
+    if (idx < 1 || idx > XT_FONT_MAX) return NULL;
+    if (!xt_font_used[idx - 1]) return NULL;
     return &xt_font_pool[idx - 1];
 }
 
@@ -2182,7 +2200,8 @@ static unsigned char* xt_ttc_rebuild_face(const unsigned char* data, int size,
 
 // 返回整数句柄（1-8），失败返回 0
 uintptr_t XT_LoadFont(uintptr_t filename, uintptr_t fontSize) {
-    if (xt_font_count >= 8) return XT_FROM_INT(0);
+    int slot = xt_font_alloc();
+    if (slot < 0) return XT_FROM_INT(0);
 
     // ASCII (32-126) + CJK 统一汉字基本区 (U+4E00–U+9FFF, ~21K)
     // + 拉丁补充(U+00A0–U+00FF,含间隔号「·」) + 通用标点(U+2010–U+2027,破折号/引号/省略号)
@@ -2239,14 +2258,15 @@ uintptr_t XT_LoadFont(uintptr_t filename, uintptr_t fontSize) {
        于是字体边缘全是硬锯齿。Windows 走 GDI 路径时另有设置,这里覆盖 ttf 直载路径。 */
     SetTextureFilter(f.texture, TEXTURE_FILTER_BILINEAR);
 
-    xt_font_pool[xt_font_count] = f;
-    xt_font_count++;
-    return XT_FROM_INT(xt_font_count);  // 返回 1-based 整数索引
+    xt_font_pool[slot] = f;
+    xt_font_used[slot] = 1;
+    return XT_FROM_INT(slot + 1);  // 返回 1-based 整数索引
 }
 
 // 加载字体 + 从参考文本提取码点（精准模式，纹理更小，100% 覆盖所需字符）
 uintptr_t XT_LoadFontEx(uintptr_t filename, uintptr_t fontSize, uintptr_t refText) {
-    if (xt_font_count >= 8) return XT_FROM_INT(0);
+    int slot = xt_font_alloc();
+    if (slot < 0) return XT_FROM_INT(0);
 
     const char* ref = xt_get_cstr(refText);
     int refLen = (int)strlen(ref);
@@ -2332,9 +2352,9 @@ uintptr_t XT_LoadFontEx(uintptr_t filename, uintptr_t fontSize, uintptr_t refTex
     }
     free(codepoints);
 
-    xt_font_pool[xt_font_count] = f;
-    xt_font_count++;
-    return XT_FROM_INT(xt_font_count);
+    xt_font_pool[slot] = f;
+    xt_font_used[slot] = 1;
+    return XT_FROM_INT(slot + 1);
 }
 
 /* ---- HIGHDPI 高清入口(issue: Retina 模糊) ----
@@ -2402,7 +2422,8 @@ static unsigned char* xt_ct_render_glyph(CTFontRef ct, CGGlyph glyph, int* outW,
 }
 
 uintptr_t XT_LoadFontChain(uintptr_t mainPath, uintptr_t fallbackName, uintptr_t fontSize, uintptr_t refText) {
-    if (xt_font_count >= 8) return XT_FROM_INT(0);
+    int slot = xt_font_alloc();
+    if (slot < 0) return XT_FROM_INT(0);
 
     /* 码点收集(同 XT_LoadFontEx: ASCII 95 + 参考文本非 ASCII 去重) */
     const char* ref = xt_get_cstr(refText);
@@ -2586,10 +2607,10 @@ uintptr_t XT_LoadFontChain(uintptr_t mainPath, uintptr_t fallbackName, uintptr_t
     f.texture = tex;
     f.recs = recs;
     f.glyphs = all;
-    xt_font_pool[xt_font_count] = f;
-    xt_font_count++;
+    xt_font_pool[slot] = f;
+    xt_font_used[slot] = 1;
     CFRelease(ct);
-    return XT_FROM_INT(xt_font_count);
+    return XT_FROM_INT(slot + 1);
 }
 #else
 uintptr_t XT_LoadFontChain(uintptr_t mainPath, uintptr_t fallbackName, uintptr_t fontSize, uintptr_t refText) {
@@ -2614,15 +2635,17 @@ void XT_FontGDI_Unload(uintptr_t handle);
 
 void XT_UnloadFont(uintptr_t fontHandle) {
 #ifdef _WIN32
-    if (XT_TO_INT(fontHandle) >= 100) { XT_FontGDI_Unload(fontHandle); return; }
+    if (IS_INT(fontHandle) && XT_TO_INT(fontHandle) >= 100) { XT_FontGDI_Unload(fontHandle); return; }
 #endif
     Font* p = xt_get_font(fontHandle);
-    if (p) {
-        // 避免卸载 raylib 默认字体（baseSize 为默认字体的标记）
-        if (p->glyphCount > 0 && p->texture.id != GetFontDefault().texture.id) {
-            UnloadFont(*p);
-        }
+    if (!p) return;  /* 无效/已卸载句柄:幂等空操作(issue #197) */
+    // 避免卸载 raylib 默认字体（texture 即默认字体时保护；正常加载路径不会占用槽位）
+    if (p->glyphCount > 0 && p->texture.id != GetFontDefault().texture.id) {
+        UnloadFont(*p);
     }
+    /* 清槽并回收槽位:置空结构 + 清 used,句柄随即失效,槽位可被下一次加载复用(issue #197) */
+    memset(p, 0, sizeof(*p));
+    xt_font_used[XT_TO_INT(fontHandle) - 1] = 0;
 }
 
 void XT_DrawTextEx(uintptr_t fontHandle, uintptr_t text, uintptr_t x, uintptr_t y,
@@ -2757,6 +2780,7 @@ typedef struct {
 } XTGdiFont;
 
 static XTGdiFont xt_gdi_fonts[XT_GDI_MAX_FONTS];
+static int xt_gdi_font_warned = 0;
 
 /* UTF-8 → 码点(单字符);返回 cp,*adv = 消耗字节数(与 XT_LoadFontEx 的解码同款) */
 static int xt_gdi_next_cp(const char* s, int* adv) {
@@ -2851,7 +2875,16 @@ uintptr_t XT_FontGDI_Create(uintptr_t faceVal, uintptr_t sizeVal) {
     const char* faceU8 = xt_get_cstr(faceVal);
     int idx = -1;
     for (int i = 0; i < XT_GDI_MAX_FONTS; i++) if (!xt_gdi_fonts[i].used) { idx = i; break; }
-    if (idx < 0) return XT_FROM_INT(0);
+    if (idx < 0) {
+        /* 池满必须说出口(issue #197:对齐纹理池 #103 的明确报错先例;旧实现静默返回 0) */
+        if (!xt_gdi_font_warned) {
+            xt_gdi_font_warned = 1;
+            fprintf(stderr,
+                    "[渲染库][警告] GDI 字体池已满(%d 个同时驻留),本次创建返回 0;"
+                    "请先 释字体 释放不再使用的系统字体\n", XT_GDI_MAX_FONTS);
+        }
+        return XT_FROM_INT(0);
+    }
     XTGdiFont* f = &xt_gdi_fonts[idx];
     memset(f, 0, sizeof(*f));
     MultiByteToWideChar(65001, 0, faceU8, -1, f->face, 64);

@@ -502,6 +502,8 @@ XTValue xt_array_contains(XTValue arr_val, XTValue element);
 XTValue xt_array_find(XTValue arr_val, XTValue element);
 XTString* xt_array_join(XTValue arr_val, XTString* sep);
 XTValue xt_array_slice(XTValue arr_val, XTValue start_val);
+/// 数组.截取(起, 止):左闭右开,负数 end 表示到末尾(issue #184)
+XTValue xt_array_slice_range(XTValue arr_val, int64_t start, int64_t end);
 XTValue xt_array_range(XTValue start_val, XTValue end_val);
 
 /// 创建指定容量的空字典

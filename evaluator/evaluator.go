@@ -29,6 +29,149 @@ import (
 // 于是同一份代码在解释器与编译产物上行为不同)。
 const xtAsciiSpace = " \t\n\r\f\v"
 
+// ---- 字符串字符/字节双下标体系（issue #183，口径对齐 runtime/xt_runtime.c）----
+//
+// 编译通道（XTC/GSC → runtime）自 issue #172 起：`.长度`/`.字符数` 按逻辑字符计，
+// `.字节数` 按字节；`.截取`/`.寻找`/`.倒找`/`.字符` 的下标都按逻辑字符。
+// 解释器此前 `.长度`/`.截取` 按字节，同一份代码两条通道结果不同且都是静默错值。
+// 以下助手严格镜像 runtime 的 UTF-8 首字节前缀位扫描：不依赖 []rune（[]rune 会把
+// 非法字节替换成 U+FFFD，重编码后原始字节被改写），非法/孤立字节各算一个字符。
+
+// xtRuneWidth 返回首字节 c 起始的 UTF-8 序列宽度（非法首字节按 1 处理）。
+func xtRuneWidth(c byte) int {
+	switch {
+	case c < 0x80:
+		return 1
+	case c&0xE0 == 0xC0:
+		return 2
+	case c&0xF0 == 0xE0:
+		return 3
+	case c&0xF8 == 0xF0:
+		return 4
+	default:
+		return 1
+	}
+}
+
+// xtRuneWidthAt 返回 s[off] 起始序列宽度；截断的多字节尾巴按剩余字节数收口。
+func xtRuneWidthAt(s string, off int) int {
+	w := xtRuneWidth(s[off])
+	if off+w > len(s) {
+		w = len(s) - off
+	}
+	return w
+}
+
+// xtRuneCount 返回逻辑字符数（与 runtime xt_string_char_count 同口径）。
+func xtRuneCount(s string) int64 {
+	var count int64
+	for i := 0; i < len(s); {
+		i += xtRuneWidthAt(s, i)
+		count++
+	}
+	return count
+}
+
+// xtCharOffset 返回第 charIdx 个字符的起始字节偏移。
+// charIdx == 字符数时返回 (len(s), true)（合法的“末尾游标”，供截取终点使用）；
+// charIdx 越界（大于字符数）或为负返回 (len(s), false)。
+func xtCharOffset(s string, charIdx int64) (int, bool) {
+	if charIdx < 0 {
+		return 0, false
+	}
+	off := 0
+	var i int64
+	for i < charIdx && off < len(s) {
+		off += xtRuneWidthAt(s, off)
+		i++
+	}
+	if i == charIdx {
+		return off, true
+	}
+	return len(s), false
+}
+
+// xtByteToCharPos 把字节偏移换算为字符位置（偏移落在字符边界上时与 runtime 一致）。
+func xtByteToCharPos(s string, bytePos int) int64 {
+	if bytePos > len(s) {
+		bytePos = len(s)
+	}
+	if bytePos < 0 {
+		bytePos = 0
+	}
+	var n int64
+	off := 0
+	for off < bytePos {
+		off += xtRuneWidthAt(s, off)
+		n++
+	}
+	return n
+}
+
+// xtStringFind 对应 runtime xt_string_find：返回字符位置，找不到 -1；
+// 起始位置按字符计，越界时按末尾处理；空子串返回钳制后的起始字符位置。
+func xtStringFind(s, sub string, startChar int64) int64 {
+	byteOff, _ := xtCharOffset(s, startChar)
+	if sub == "" {
+		return xtByteToCharPos(s, byteOff)
+	}
+	idx := strings.Index(s[byteOff:], sub)
+	if idx < 0 {
+		return -1
+	}
+	return xtByteToCharPos(s, byteOff+idx)
+}
+
+// xtStringRFind 对应 runtime xt_string_rfind：返回最后一次出现的字符位置，找不到 -1；
+// 空子串返回字符串字符数（runtime 同口径）。
+func xtStringRFind(s, sub string) int64 {
+	if sub == "" {
+		return xtRuneCount(s)
+	}
+	idx := strings.LastIndex(s, sub)
+	if idx < 0 {
+		return -1
+	}
+	return xtByteToCharPos(s, idx)
+}
+
+// xtToUpperASCII / xtToLowerASCII：只转换 ASCII 字母，中文等原样保留。
+// 与 runtime xt_string_upper/lower 同口径；Go 的 strings.ToUpper 会转换非 ASCII
+// 字母（如全角/带音标字符），两条通道结果不同，故不用。
+func xtToUpperASCII(s string) string {
+	b := []byte(s)
+	for i := range b {
+		if b[i] >= 'a' && b[i] <= 'z' {
+			b[i] -= 'a' - 'A'
+		}
+	}
+	return string(b)
+}
+
+func xtToLowerASCII(s string) string {
+	b := []byte(s)
+	for i := range b {
+		if b[i] >= 'A' && b[i] <= 'Z' {
+			b[i] += 'a' - 'A'
+		}
+	}
+	return string(b)
+}
+
+// xtStringToHexEscapes 对应 runtime xt_string_to_hex_string：每个字节输出 \XX（大写）。
+func xtStringToHexEscapes(s string) string {
+	const hexDigits = "0123456789ABCDEF"
+	var b strings.Builder
+	b.Grow(len(s) * 3)
+	for i := 0; i < len(s); i++ {
+		b.WriteByte('\\')
+		b.WriteByte(hexDigits[s[i]>>4])
+		b.WriteByte(hexDigits[s[i]&0x0F])
+	}
+	return b.String()
+}
+
+
 func RegisterStdLib(env map[string]object.Object) {
 	env["空"] = &object.Null{}
 	for name, obj := range stdlib.Builtins {
@@ -1260,8 +1403,16 @@ func evalMemberCallExpression(mce *ast.MemberCallExpression, env map[string]obje
 	if result, ok := obj.(*object.Result); ok {
 		switch mce.Member.Value {
 		case "值":
+			// 失败结果没有 .值/.错误 载荷时返回 空，而不是 Go nil：
+			// nil 会让后续成员调用/字() 直接空指针 panic（issue #181 文件错误路径实测）。
+			if result.Value == nil {
+				return &object.Null{}
+			}
 			return result.Value
 		case "错误":
+			if result.Error == nil {
+				return &object.Null{}
+			}
 			return result.Error
 		case "成功":
 			return &object.Boolean{Value: result.IsSuccess}
@@ -1314,10 +1465,31 @@ func evalMemberCallExpression(mce *ast.MemberCallExpression, env map[string]obje
 		}
 	}
 
+	// 编译通道(XTC/GSC)的通用成员方法：转字/转JSON 对任意类型对象分派（编译.xt 通用成员
+	// 分派分支），解释器此前一处都没有，跨通道代码到此即报“不支持的成员调用”。
+	if len(args) == 0 {
+		switch mce.Member.Value {
+		case "转字":
+			return &object.String{Value: obj.Inspect()}
+		case "转JSON":
+			encoded, err := json.Marshal(objectToInterface(obj))
+			if err != nil {
+				return newError(mce.GetLine(), "转JSON 失败: %s", err.Error())
+			}
+			return &object.String{Value: string(encoded)}
+		}
+	}
+
 	// 处理字符串成员属性
 	if str, ok := obj.(*object.String); ok {
 		switch mce.Member.Value {
+		// issue #183：字符串 .长度 自 rc.6-dev.5 起按逻辑字符计（与编译通道/文档一致），
+		// 字节数改用 .字节数；.截取/.寻找/.倒找/.字符 的下标同样按字符。
 		case "长度":
+			return &object.Integer{Value: xtRuneCount(str.Value)}
+		case "字符数":
+			return &object.Integer{Value: xtRuneCount(str.Value)}
+		case "字节数":
 			return &object.Integer{Value: int64(len(str.Value))}
 		case "包含":
 			if len(args) == 0 {
@@ -1355,41 +1527,69 @@ func evalMemberCallExpression(mce *ast.MemberCallExpression, env map[string]obje
 				newStr = s.Value
 			}
 			return &object.String{Value: strings.ReplaceAll(str.Value, oldStr, newStr)}
-		case "修剪":
-			return &object.String{Value: strings.TrimSpace(str.Value)}
 		// 编译器链路(XTC/GSC)的三件套命名;解释器补上同名,免"同一份代码两条链路行为不同"。
 		// 语义对齐 runtime 的 xt_string_trim*:只剥 ASCII 空白(Go 的 strings.TrimSpace 还会剥
 		// Unicode 空白,故此处显式用 Cutset 限定,避免两边对全角空格的处理不一致)。
-		case "去首尾空格":
+		// .修剪 是解释器旧名：与 去首尾空格 同实现（issue #183 要求两族语义二选一，
+		// 不能一套 Unicode 空白、一套 ASCII 空白）。
+		case "修剪", "去首尾空格":
 			return &object.String{Value: strings.Trim(str.Value, xtAsciiSpace)}
 		case "去首空格":
 			return &object.String{Value: strings.TrimLeft(str.Value, xtAsciiSpace)}
 		case "去尾空格":
 			return &object.String{Value: strings.TrimRight(str.Value, xtAsciiSpace)}
-		case "大写":
-			return &object.String{Value: strings.ToUpper(str.Value)}
-		case "小写":
-			return &object.String{Value: strings.ToLower(str.Value)}
-		case "开头是":
+		// issue #185：编译通道名 到大写/到小写 是对外正式名；旧名 大写/小写 保留为别名。
+		// runtime 只转 ASCII 字母，故四个名字共用同一 ASCII 实现（不保留两套语义）。
+		case "大写", "到大写":
+			return &object.String{Value: xtToUpperASCII(str.Value)}
+		case "小写", "到小写":
+			return &object.String{Value: xtToLowerASCII(str.Value)}
+		case "开头是", "以开头":
 			if len(args) == 0 {
-				return newError(mce.GetLine(), "开头是期望 1 个参数")
+				return newError(mce.GetLine(), "%s期望 1 个参数 (前缀)", mce.Member.Value)
 			}
-			return &object.Boolean{Value: strings.HasPrefix(str.Value, args[0].Inspect())}
-		case "结尾是":
+			prefix, ok := args[0].(*object.String)
+			if !ok {
+				return newError(mce.GetLine(), "%s的参数必须是字符串", mce.Member.Value)
+			}
+			return &object.Boolean{Value: strings.HasPrefix(str.Value, prefix.Value)}
+		case "结尾是", "以结尾":
 			if len(args) == 0 {
-				return newError(mce.GetLine(), "结尾是期望 1 个参数")
+				return newError(mce.GetLine(), "%s期望 1 个参数 (后缀)", mce.Member.Value)
 			}
-			return &object.Boolean{Value: strings.HasSuffix(str.Value, args[0].Inspect())}
-		case "索引":
+			suffix, ok := args[0].(*object.String)
+			if !ok {
+				return newError(mce.GetLine(), "%s的参数必须是字符串", mce.Member.Value)
+			}
+			return &object.Boolean{Value: strings.HasSuffix(str.Value, suffix.Value)}
+		// issue #185：编译通道名 寻找/倒找（字符位置，与 runtime xt_string_find/rfind 同口径）；
+		// 旧名 索引/最后索引 保留为别名，返回的也是字符位置（不再混用字节下标）。
+		case "寻找", "索引":
 			if len(args) == 0 {
-				return newError(mce.GetLine(), "索引期望 1 个参数")
+				return newError(mce.GetLine(), "%s期望 1 个参数 (子串[, 起始字符位置])", mce.Member.Value)
 			}
-			return &object.Integer{Value: int64(strings.Index(str.Value, args[0].Inspect()))}
-		case "最后索引":
+			sub, ok := args[0].(*object.String)
+			if !ok {
+				return newError(mce.GetLine(), "%s的参数必须是字符串", mce.Member.Value)
+			}
+			var start int64
+			if len(args) >= 2 {
+				startObj, ok := args[1].(*object.Integer)
+				if !ok {
+					return newError(mce.GetLine(), "%s的起始位置必须是整数", mce.Member.Value)
+				}
+				start = startObj.Value
+			}
+			return &object.Integer{Value: xtStringFind(str.Value, sub.Value, start)}
+		case "倒找", "最后索引":
 			if len(args) == 0 {
-				return newError(mce.GetLine(), "最后索引期望 1 个参数")
+				return newError(mce.GetLine(), "%s期望 1 个参数 (子串)", mce.Member.Value)
 			}
-			return &object.Integer{Value: int64(strings.LastIndex(str.Value, args[0].Inspect()))}
+			sub, ok := args[0].(*object.String)
+			if !ok {
+				return newError(mce.GetLine(), "%s的参数必须是字符串", mce.Member.Value)
+			}
+			return &object.Integer{Value: xtStringRFind(str.Value, sub.Value)}
 		case "重复":
 			if len(args) == 0 {
 				return newError(mce.GetLine(), "重复期望 1 个参数 (次数)")
@@ -1401,23 +1601,24 @@ func evalMemberCallExpression(mce *ast.MemberCallExpression, env map[string]obje
 			return &object.String{Value: strings.Repeat(str.Value, int(count.Value))}
 		case "修剪开头":
 			if len(args) == 0 {
-				return &object.String{Value: strings.TrimLeft(str.Value, " \t\n\r")}
+				return &object.String{Value: strings.TrimLeft(str.Value, xtAsciiSpace)}
 			}
 			return &object.String{Value: strings.TrimPrefix(str.Value, args[0].Inspect())}
 		case "修剪结尾":
 			if len(args) == 0 {
-				return &object.String{Value: strings.TrimRight(str.Value, " \t\n\r")}
+				return &object.String{Value: strings.TrimRight(str.Value, xtAsciiSpace)}
 			}
 			return &object.String{Value: strings.TrimSuffix(str.Value, args[0].Inspect())}
 		case "空?":
 			return &object.Boolean{Value: len(str.Value) == 0}
 		case "非空?":
 			return &object.Boolean{Value: len(str.Value) > 0}
-		case "包含?":
+		case "包含?", "含?":
 			if len(args) == 0 {
-				return newError(mce.GetLine(), "包含?期望 1 个参数")
+				return newError(mce.GetLine(), "%s期望 1 个参数", mce.Member.Value)
 			}
 			return &object.Boolean{Value: strings.Contains(str.Value, args[0].Inspect())}
+		// 字节索引通道（与编译通道 字节(i) 一致：越界/负索引返 0，不静默错位）。
 		case "取字节", "字节":
 			if len(args) == 0 {
 				return newError(mce.GetLine(), "取字节期望 1 个参数 (索引)")
@@ -1431,6 +1632,27 @@ func evalMemberCallExpression(mce *ast.MemberCallExpression, env map[string]obje
 				return &object.Integer{Value: 0}
 			}
 			return &object.Integer{Value: int64(str.Value[i])}
+		// 字符索引通道（issue #185：编译通道有、解释器原缺；越界返 空，与 runtime 一致）。
+		case "字符":
+			if len(args) == 0 {
+				return newError(mce.GetLine(), "字符期望 1 个参数 (字符索引)")
+			}
+			idx, ok := args[0].(*object.Integer)
+			if !ok {
+				return newError(mce.GetLine(), "字符索引必须是整数")
+			}
+			if idx.Value < 0 {
+				return newError(mce.GetLine(), "索引不能为负:%d", idx.Value)
+			}
+			if idx.Value >= xtRuneCount(str.Value) {
+				return &object.Null{}
+			}
+			off, _ := xtCharOffset(str.Value, idx.Value)
+			w := xtRuneWidthAt(str.Value, off)
+			return &object.String{Value: str.Value[off : off+w]}
+		// issue #183：截取下标改字符，越界钳制算法镜像 runtime xt_string_substring：
+		//   · 起始 <0 或 >字符数 → 空串；起始 == 字符数 → 空串；
+		//   · 终点缺省/超出/为负 → 截到串尾；终点早于起点 → 空串。
 		case "截取":
 			if len(args) < 1 {
 				return newError(mce.GetLine(), "截取期望至少 1 个参数 (起始索引)")
@@ -1439,25 +1661,33 @@ func evalMemberCallExpression(mce *ast.MemberCallExpression, env map[string]obje
 			if !ok {
 				return newError(mce.GetLine(), "起始索引必须是整数")
 			}
-			s := int(start.Value)
-			e := len(str.Value)
+			charCount := xtRuneCount(str.Value)
+			if start.Value < 0 || start.Value >= charCount {
+				return &object.String{Value: ""}
+			}
+			startByte, _ := xtCharOffset(str.Value, start.Value)
+			endByte := len(str.Value)
 			if len(args) >= 2 {
 				end, ok := args[1].(*object.Integer)
 				if !ok {
 					return newError(mce.GetLine(), "结束索引必须是整数")
 				}
-				e = int(end.Value)
+				if end.Value >= 0 && end.Value < charCount {
+					endByte, _ = xtCharOffset(str.Value, end.Value)
+				}
 			}
-			if s < 0 {
-				s = 0
-			}
-			if e > len(str.Value) {
-				e = len(str.Value)
-			}
-			if s > e {
+			if endByte < startByte {
 				return &object.String{Value: ""}
 			}
-			return &object.String{Value: str.Value[s:e]}
+			return &object.String{Value: str.Value[startByte:endByte]}
+		case "转为十六进制":
+			return &object.String{Value: xtStringToHexEscapes(str.Value)}
+		case "解JSON":
+			var raw interface{}
+			if err := json.Unmarshal([]byte(str.Value), &raw); err != nil {
+				return newError(mce.GetLine(), "解JSON 失败: %s", err.Error())
+			}
+			return interfaceToObject(raw)
 		case "到整数":
 			val, err := strconv.ParseInt(str.Value, 10, 64)
 			if err != nil {
@@ -1492,6 +1722,23 @@ func evalMemberCallExpression(mce *ast.MemberCallExpression, env map[string]obje
 				Fn: func(fArgs ...object.Object) object.Object {
 					arr.Elements = append(arr.Elements, fArgs...)
 					return arr
+				},
+			}
+		// issue #185：编译通道有、解释器原缺的数组方法（runtime xt_array_pop）。
+		// 空数组弹出返 空（与 runtime 一致），不从空数组硬取下标。
+		case "弹出":
+			memberVal = &object.Builtin{
+				Fn: func(fArgs ...object.Object) object.Object {
+					if len(fArgs) != 0 {
+						return newError(mce.GetLine(), "弹出期望 0 个参数")
+					}
+					n := len(arr.Elements)
+					if n == 0 {
+						return &object.Null{}
+					}
+					val := arr.Elements[n-1]
+					arr.Elements = arr.Elements[:n-1]
+					return val
 				},
 			}
 		case "截取":
@@ -1789,6 +2036,15 @@ func evalMemberCallExpression(mce *ast.MemberCallExpression, env map[string]obje
 			}
 			// 否则作为属性直接返回
 			return val
+		}
+
+		// issue #181：文件句柄（文件.打开 的返回值）是带 __HANDLE__="FILE" 的字典。
+		// 句柄只认自己 Pairs 里的 12 个方法；查不到时显式报错，绝不能落到下面的
+		// 字典内置方法/属性（否则 h.长度 会静默返回字典键数、h.值 返回值数组）。
+		if handle, ok := dict.Pairs["__HANDLE__"]; ok {
+			if hs, ok := handle.(*object.String); ok && hs.Value == "FILE" {
+				return newError(mce.GetLine(), "文件句柄不支持成员: %s（可用：读一行/读全部/读字节/写文本/写行/移动位置/到文件尾/取位置/取长度/尾?/刷新/关闭）；关闭文件请用 文件.关闭 或 h.关闭()", mce.Member.Value)
+			}
 		}
 
 		// 字典内置方法

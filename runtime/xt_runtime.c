@@ -2635,6 +2635,32 @@ XTValue xt_array_slice(XTValue arr_val, XTValue start_val) {
     return new_arr_val;
 }
 
+
+// 数组.截取(起, 止):左闭右开;start/end 为裸整数,负数 end 当"到末尾"。
+// issue #184:编译通道此前没有数组分支,数组.截取 会落入 xt_string_substring。
+XTValue xt_array_slice_range(XTValue arr_val, int64_t start, int64_t end) {
+    if (!XT_IS_REAL_PTR(arr_val)) return xt_array_new(0);
+    xt_require_array(arr_val, "截取");
+    XTArray* arr = (XTArray*)arr_val;
+    if (start < 0) start = 0;
+    if ((size_t)start > arr->length) start = (int64_t)arr->length;
+    if (end < 0 || (size_t)end > arr->length) end = (int64_t)arr->length;
+    if (end < start) end = start;
+    size_t new_len = (size_t)(end - start);
+    if (arr->elem_kind == XT_ARRAY_KIND_F64) {
+        XTValue new_arr_val = xt_array_f64_new(new_len);
+        XTArray* dst = (XTArray*)new_arr_val;
+        if (new_len > 0) memcpy(dst->f64_data, &arr->f64_data[start], sizeof(double) * new_len);
+        dst->length = new_len;
+        return new_arr_val;
+    }
+    XTValue new_arr_val = xt_array_new(new_len);
+    for (size_t i = 0; i < new_len; i++) {
+        xt_array_append(new_arr_val, (XTValue)arr->elements[start + i]);
+    }
+    return new_arr_val;
+}
+
 /**
  * @brief 生成范围整数数组 [start, end)
  */

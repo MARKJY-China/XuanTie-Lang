@@ -17,6 +17,38 @@ import (
 	"xuantie/object"
 )
 
+// xtAsciiSpace 与 runtime/xt_runtime.c 的 xt_string_trim* 判定集一致：只认 ASCII 空白。
+// 解释器 evaluator 侧的同名常量语义相同（两边注释互相指向，改一处必须改两处）。
+const xtAsciiSpace = " \t\n\r\f\v"
+
+// xtStdRuneCount 返回 UTF-8 逻辑字符数，与 runtime xt_string_char_count 同口径
+// （按首字节前缀位扫描；非法/孤立字节各算一个字符）。
+func xtStdRuneCount(s string) int64 {
+	var count int64
+	for i := 0; i < len(s); {
+		c := s[i]
+		var w int
+		switch {
+		case c < 0x80:
+			w = 1
+		case c&0xE0 == 0xC0:
+			w = 2
+		case c&0xF0 == 0xE0:
+			w = 3
+		case c&0xF8 == 0xF0:
+			w = 4
+		default:
+			w = 1
+		}
+		if i+w > len(s) {
+			w = len(s) - i
+		}
+		i += w
+		count++
+	}
+	return count
+}
+
 // Builtins 存储所有内置函数和对象
 var Builtins = map[string]object.Object{
 	"输": &object.Builtin{
@@ -29,118 +61,9 @@ var Builtins = map[string]object.Object{
 			return &object.String{Value: strings.TrimSpace(text)}
 		},
 	},
-	"文件": &object.Dict{
-		Pairs: map[string]object.Object{
-			"开": &object.Builtin{
-				Fn: func(args ...object.Object) object.Object {
-					if len(args) != 1 {
-						return &object.Error{Message: fmt.Sprintf("期望 1 个参数，得到 %d", len(args))}
-					}
-					path, ok := args[0].(*object.String)
-					if !ok {
-						return &object.Error{Message: fmt.Sprintf("参数必须是字符串，得到 %s", args[0].Type())}
-					}
-					_, err := os.Open(path.Value)
-					if err != nil {
-						return &object.Result{IsSuccess: false, Error: &object.Error{Message: err.Error()}}
-					}
-					// 返回一个包装了 *os.File 的字典
-					res := &object.Dict{Pairs: make(map[string]object.Object)}
-					res.Pairs["__HANDLE__"] = &object.String{Value: "FILE"}
-					res.Pairs["路径"] = path
-					// 暂时用 Mock 值代表底层句柄，实际操作通过 stdlib 的方法进行
-					return &object.Result{IsSuccess: true, Value: res}
-				},
-			},
-			"关": &object.Builtin{
-				Fn: func(args ...object.Object) object.Object {
-					return &object.Boolean{Value: true}
-				},
-			},
-			"读": &object.Builtin{
-				Fn: func(args ...object.Object) object.Object {
-					if len(args) != 1 {
-						return &object.Error{Message: fmt.Sprintf("期望 1 个参数，得到 %d", len(args))}
-					}
-					path, ok := args[0].(*object.String)
-					if !ok {
-						return &object.Error{Message: fmt.Sprintf("参数必须是字符串，得到 %s", args[0].Type())}
-					}
-					content, err := ioutil.ReadFile(path.Value)
-					if err != nil {
-						return &object.Result{IsSuccess: false, Error: &object.Error{Message: fmt.Sprintf("读取文件失败: 找不到文件或无法读取 (%s)", path.Value)}}
-					}
-					return &object.Result{IsSuccess: true, Value: &object.String{Value: string(content)}}
-				},
-			},
-			"写": &object.Builtin{
-				Fn: func(args ...object.Object) object.Object {
-					if len(args) != 2 {
-						return &object.Error{Message: fmt.Sprintf("期望 2 个参数，得到 %d", len(args))}
-					}
-					path, ok := args[0].(*object.String)
-					if !ok {
-						return &object.Error{Message: fmt.Sprintf("参数 1 必须是字符串，得到 %s", args[0].Type())}
-					}
-					content, ok := args[1].(*object.String)
-					if !ok {
-						return &object.Error{Message: fmt.Sprintf("参数 2 必须是字符串，得到 %s", args[1].Type())}
-					}
-					err := ioutil.WriteFile(path.Value, []byte(content.Value), 0644)
-					if err != nil {
-						return &object.Result{IsSuccess: false, Error: &object.Error{Message: fmt.Sprintf("写入文件失败: 路径无效或无权限 (%s)", path.Value)}}
-					}
-					return &object.Result{IsSuccess: true, Value: &object.Boolean{Value: true}}
-				},
-			},
-			"添": &object.Builtin{
-				Fn: func(args ...object.Object) object.Object { return &object.Boolean{Value: true} },
-			},
-			"删": &object.Builtin{
-				Fn: func(args ...object.Object) object.Object {
-					if len(args) != 1 {
-						return &object.Error{Message: fmt.Sprintf("期望 1 个参数，得到 %d", len(args))}
-					}
-					path, ok := args[0].(*object.String)
-					if !ok {
-						return &object.Error{Message: fmt.Sprintf("参数必须是字符串，得到 %s", args[0].Type())}
-					}
-					if _, err := os.Stat(path.Value); err != nil {
-						if os.IsNotExist(err) {
-							return &object.Result{IsSuccess: false, Error: &object.Error{Message: fmt.Sprintf("文件不存在，无法删除 (%s)", path.Value)}}
-						}
-						return &object.Result{IsSuccess: false, Error: &object.Error{Message: fmt.Sprintf("无法访问文件 (%s)", path.Value)}}
-					}
-					if err := os.Remove(path.Value); err != nil {
-						return &object.Result{IsSuccess: false, Error: &object.Error{Message: fmt.Sprintf("删除文件失败: %v", err)}}
-					}
-					return &object.Result{IsSuccess: true, Value: &object.Boolean{Value: true}}
-				},
-			},
-			"存在?": &object.Builtin{
-				Fn: func(args ...object.Object) object.Object {
-					if len(args) != 1 {
-						return &object.Error{Message: fmt.Sprintf("期望 1 个参数，得到 %d", len(args))}
-					}
-					path, ok := args[0].(*object.String)
-					if !ok {
-						return &object.Error{Message: fmt.Sprintf("参数必须是字符串，得到 %s", args[0].Type())}
-					}
-					_, err := os.Stat(path.Value)
-					return &object.Boolean{Value: err == nil}
-				},
-			},
-			"建": &object.Builtin{
-				Fn: func(args ...object.Object) object.Object { return &object.Boolean{Value: true} },
-			},
-			"拷": &object.Builtin{
-				Fn: func(args ...object.Object) object.Object { return &object.Boolean{Value: true} },
-			},
-			"移": &object.Builtin{
-				Fn: func(args ...object.Object) object.Object { return &object.Boolean{Value: true} },
-			},
-		},
-	},
+	// 文件命名空间：真实现见 fileops.go（issue #181：占位实现已删除，
+	// 命名/语义对齐编译通道 编译.xt 注册与 runtime xt_file_*）。
+	"文件": fileNamespace(),
 	"网络": &object.Dict{
 		Pairs: map[string]object.Object{
 			"获取": &object.Builtin{
@@ -169,6 +92,19 @@ var Builtins = map[string]object.Object{
 	"字符串": &object.Dict{
 		Pairs: map[string]object.Object{
 			"长度": &object.Builtin{
+				Fn: func(args ...object.Object) object.Object {
+					if len(args) != 1 {
+						return &object.Error{Message: fmt.Sprintf("期望 1 个参数，得到 %d", len(args))}
+					}
+					str, ok := args[0].(*object.String)
+					if !ok {
+						return &object.Error{Message: fmt.Sprintf("参数必须是字符串，得到 %s", args[0].Type())}
+					}
+					// issue #183：长度按逻辑字符计（与 字符串.长度 成员、编译通道一致）。
+					return &object.Integer{Value: xtStdRuneCount(str.Value)}
+				},
+			},
+			"字节数": &object.Builtin{
 				Fn: func(args ...object.Object) object.Object {
 					if len(args) != 1 {
 						return &object.Error{Message: fmt.Sprintf("期望 1 个参数，得到 %d", len(args))}
@@ -242,7 +178,8 @@ var Builtins = map[string]object.Object{
 					if len(args) != 1 {
 						return &object.Error{Message: "期望 1 个参数"}
 					}
-					return &object.String{Value: strings.TrimSpace(args[0].Inspect())}
+					// issue #183：与 成员.去首尾空格 同一 ASCII 空白口径，不用 TrimSpace。
+					return &object.String{Value: strings.Trim(args[0].Inspect(), xtAsciiSpace)}
 				},
 			},
 		},
@@ -555,9 +492,11 @@ var Builtins = map[string]object.Object{
 					return &object.Null{}
 				},
 			},
+			// 时.现()：Unix 时间戳（秒）。issue #182：解释器原返回毫秒，与编译通道
+			// (runtime xt_time_now → time(NULL)) 和文档相差 1000 倍，此处统一为秒。
 			"现": &object.Builtin{
 				Fn: func(args ...object.Object) object.Object {
-					return &object.Integer{Value: time.Now().UnixNano() / int64(time.Millisecond)}
+					return &object.Integer{Value: time.Now().Unix()}
 				},
 			},
 			"毫秒": &object.Builtin{
@@ -570,30 +509,51 @@ var Builtins = map[string]object.Object{
 					return &object.Integer{Value: time.Now().UnixNano() / int64(time.Microsecond)}
 				},
 			},
+			// 时.格式(时间戳, 格式串)：编译通道公开名(GUIDE/关键字/时.md 的 strftime 口径)，
+			// 解释器此前缺位。时间戳按秒解释，返回 结果 容器（成功 .值 为文本）。
+			"格式": &object.Builtin{
+				Fn: func(args ...object.Object) object.Object {
+					ts, fmtStr, errObj := timeArgs(args, "格式")
+					if errObj != nil {
+						return &object.Result{IsSuccess: false, Error: errObj}
+					}
+					text, ferr := xtTimeFormatValue(ts, fmtStr)
+					if ferr != nil {
+						return &object.Result{IsSuccess: false, Error: &object.Error{Message: ferr.Error()}}
+					}
+					return &object.Result{IsSuccess: true, Value: &object.String{Value: text}}
+				},
+			},
+			// 时.解析(文本, 格式)：解释器旧名（编译通道无对应函数）。时间戳按秒返回；
+			// 格式串含 % 时按 C strftime 口径解释，否则按 Go 时间布局解释（旧脚本兼容）。
 			"解析": &object.Builtin{
 				Fn: func(args ...object.Object) object.Object {
 					if len(args) < 2 {
 						return &object.Error{Message: "期望 2 个参数 (字符串, 格式)"}
 					}
-					layout := args[1].Inspect()
-					t, err := time.Parse(layout, args[0].Inspect())
+					text := args[0].Inspect()
+					format := args[1].Inspect()
+					t, err := xtTimeParseValue(text, format)
 					if err != nil {
 						return &object.Result{IsSuccess: false, Error: &object.String{Value: err.Error()}}
 					}
-					return &object.Result{IsSuccess: true, Value: &object.Integer{Value: t.UnixNano() / int64(time.Millisecond)}}
+					return &object.Result{IsSuccess: true, Value: &object.Integer{Value: t.Unix()}}
 				},
 			},
+			// 时.格式化(时间戳, 格式)：解释器旧名，返回裸文本（不套 结果 容器）。
+			// 时间戳按秒；含 % 时按 strftime，否则按旧 Go 布局（避免旧脚本静默错值同时
+			// 不把 strftime 格式串当字面文本输出）。
 			"格式化": &object.Builtin{
 				Fn: func(args ...object.Object) object.Object {
-					if len(args) < 2 {
-						return &object.Error{Message: "期望 2 个参数 (时间戳, 格式)"}
+					ts, fmtStr, errObj := timeArgs(args, "格式化")
+					if errObj != nil {
+						return errObj
 					}
-					ts, ok := args[0].(*object.Integer)
-					if !ok {
-						return &object.Error{Message: "参数 1 必须是整数时间戳"}
+					text, ferr := xtTimeFormatValue(ts, fmtStr)
+					if ferr != nil {
+						return &object.Error{Message: ferr.Error()}
 					}
-					t := time.Unix(0, ts.Value*int64(time.Millisecond))
-					return &object.String{Value: t.Format(args[1].Inspect())}
+					return &object.String{Value: text}
 				},
 			},
 		},

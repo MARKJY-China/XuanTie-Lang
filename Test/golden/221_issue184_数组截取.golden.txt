@@ -1,0 +1,5 @@
+compile_ok=True
+exit=0
+2,3
+3,4
+文测
