@@ -48,7 +48,8 @@ GSC(Go 种子编译器)可执行文件永远命名为 `xt_gsc.exe`;XTC(玄铁自
 # GitHub 账号选择与无弹窗凭据 (永久规矩,2026-12-17 用户立)
 所有 GitHub API / git 远端 / 凭据操作统一使用 **MARKJY-China** 账号；禁止触发 Git Credential Manager 的「Select an account」账号选择窗口。
 - 全局默认已配置 `credential.https://github.com.username = MARKJY-China`；执行前先确认 `git config --global --get credential.https://github.com.username` 为 `MARKJY-China`。缺失时先执行 `git config --global credential.https://github.com.username MARKJY-China`，不得手工弹窗选择。
-- 调用 `git credential fill`、push、GitHub API 或任何可能触发 GCM 的命令时，设置 `$env:GCM_INTERACTIVE='never'`（bash: `GCM_INTERACTIVE=never`）；优先在含 GitHub remote 的仓库目录执行。
+- GitHub API 令牌在 Windows 上直接读凭据管理器 `git:https://github.com`（User 必须为 `MARKJY-China`，可用 `CredReadW`）；禁止调用交互式 `git credential fill` / `git-credential-manager get` 取令牌，避免弹出账号选择窗。
+- 调用 push、GitHub API 或任何可能触发 GCM 的命令时，设置 `$env:GCM_INTERACTIVE='never'`（bash: `GCM_INTERACTIVE=never`），并优先在含 GitHub remote 的仓库目录执行。
 - 绝不选择 `oauth2` 账号；若仍出现账号选择窗口，立即终止当前命令并检查上述配置，不得等待或代选；token 仅在内存中使用，不写入日志、文件或提交。
 
 # Commit Message Format (永久规矩,2026-09-26 用户立)
