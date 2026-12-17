@@ -45,6 +45,12 @@ GSC(Go 种子编译器)可执行文件永远命名为 `xt_gsc.exe`;XTC(玄铁自
 - 提交前先给「拟提交内容清单 + 验证证据(测试/回归结果)」,批准后执行。
 - 违反视为系统级严重故障。(背景:e52ab22 / 0474da2 两次未请示即推送,用户已正式警告一次。)
 
+# GitHub 账号选择与无弹窗凭据 (永久规矩,2026-12-17 用户立)
+所有 GitHub API / git 远端 / 凭据操作统一使用 **MARKJY-China** 账号；禁止触发 Git Credential Manager 的「Select an account」账号选择窗口。
+- 全局默认已配置 `credential.https://github.com.username = MARKJY-China`；执行前先确认 `git config --global --get credential.https://github.com.username` 为 `MARKJY-China`。缺失时先执行 `git config --global credential.https://github.com.username MARKJY-China`，不得手工弹窗选择。
+- 调用 `git credential fill`、push、GitHub API 或任何可能触发 GCM 的命令时，设置 `$env:GCM_INTERACTIVE='never'`（bash: `GCM_INTERACTIVE=never`）；优先在含 GitHub remote 的仓库目录执行。
+- 绝不选择 `oauth2` 账号；若仍出现账号选择窗口，立即终止当前命令并检查上述配置，不得等待或代选；token 仅在内存中使用，不写入日志、文件或提交。
+
 # Commit Message Format (永久规矩,2026-09-26 用户立)
 提交信息的**第一行是 title,必须简洁清晰**,格式为 `类型标识: 一句话说明这次提交主要做什么`。
 - 类型标识用:`fix` / `feat` / `docs` / `refactor` / `perf` / `test` / `chore` / `build` 等(冒号后留一个空格)。
