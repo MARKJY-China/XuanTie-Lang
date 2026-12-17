@@ -1,5 +1,16 @@
 # 渲染库 Changelog
 
+## v1.3.13
+
+**修复**
+
+- **逐帧截图内存泄漏（issue #204）**：720×720 画布逐帧 `截图` 时 RSS 约 +8.46MB/帧（≈4×720×720×4 字节）。`XT_EndDrawing` 原先直接对 MSAA 4x 默认帧缓冲调用 `LoadImageFromScreen`（`glReadPixels`）；macOS 报告的量级与 4x resolve 缓冲吻合（Windows 实测不泄漏，macOS 根因待 M3 复测确认）。现将截图路径改为：
+  - 复用一张按画布尺寸创建的单样本 FBO，先把默认帧缓冲 `glBlitFramebuffer` resolve 到该 FBO；
+  - 复用进程级 RGBA 像素缓冲，`ExportImage` 只读取该缓冲，不再每帧 `LoadImageFromScreen` + `UnloadImage`；
+  - macOS 隐藏窗口（逐帧出帧批处理）不再启用 MSAA 4x，从源头避开驱动 resolve 缓冲；可见窗口仍保留 MSAA；
+  - FBO 在窗口重建/关闭时释放，画布尺寸变化时重建；FBO 不可用时回退旧读回路径，功能不丢。
+  - 截图结果与旧路径逐像素一致（360×360 对照 `bbox=None`）；Windows 隐藏窗口 150 帧循环内存平稳。
+
 ## v1.3.12
 
 **新增**
@@ -270,4 +281,3 @@
 ## v1.0.0
 
 - 首个铁铺发布版:窗口管理、图形绘制、文字、纹理、音频、输入处理等基础能力(基于 raylib)。
-

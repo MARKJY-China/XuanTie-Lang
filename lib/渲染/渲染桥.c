@@ -261,6 +261,19 @@ static int xt_window_closed = 0;
 static char* xt_shot_pending = NULL;
 static int   xt_in_draw_frame = 0;
 
+// issue #204:截图读回复用（单样本 FBO + 进程级像素缓冲）。
+// 原先直接对 MSAA 4x 默认帧缓冲 glReadPixels;macOS 报每帧 +8.46MB,
+// 与 4×720×720×4≈8.29MB 的 resolve 缓冲量级吻合(Windows 实测不泄漏)。
+// 现改为先把默认帧缓冲 blit 到复用的单样本 FBO,再从该 FBO 读回复用缓冲。
+static unsigned char* xt_shot_pixels = NULL;
+static size_t xt_shot_pixels_cap = 0;
+static unsigned int xt_shot_fbo = 0;
+static unsigned int xt_shot_tex = 0;
+static int xt_shot_fbo_w = 0;
+static int xt_shot_fbo_h = 0;
+static int xt_shot_fbo_unavailable = 0;
+static void xt_shot_release_gpu(void);
+
 static void xt_init_window_impl(uintptr_t w, uintptr_t h, uintptr_t title, int hidden) {
 #if defined(__APPLE__)
     xt_83_selfheal();  /* issue #83:非 ASCII 路径自愈,必须在 GLFW 初始化之前 */
@@ -271,7 +284,15 @@ static void xt_init_window_impl(uintptr_t w, uintptr_t h, uintptr_t title, int h
     // HIGHDPI:macOS Retina/Linux 高分屏的 2x framebuffer(issue #22)。须与 MSAA 同批设置。
     // HIDDEN(issue #155):离屏出帧(逐帧截图导出视频)不弹出可见窗口;raylib 在
     // InitWindow 前按位或记账,故与 MSAA/HIGHDPI 同批设置即可。
+    // issue #204:macOS 隐藏离屏批处理不启用 MSAA——避免驱动在逐帧读回时遗留
+    // resolve 缓冲(720x720 报告 +8.46MB/帧≈4x 像素)。可见窗口仍保持 MSAA 4x;
+    // 截图路径(xt_shot_capture)另走复用单样本 FBO,可见窗口也不直读 MSAA 默认帧缓冲。
+#if defined(__APPLE__)
+    unsigned int flags = 0x00002000u;               // FLAG_WINDOW_HIGHDPI
+    if (!hidden) flags |= 0x00000020u;              // FLAG_MSAA_4X_HINT
+#else
     unsigned int flags = 0x00000020u | 0x00002000u; // FLAG_MSAA_4X_HINT | FLAG_WINDOW_HIGHDPI
+#endif
     if (hidden) flags |= 0x00000080u;               // FLAG_WINDOW_HIDDEN
     SetConfigFlags(flags);
 #ifdef _WIN32
@@ -287,6 +308,9 @@ static void xt_init_window_impl(uintptr_t w, uintptr_t h, uintptr_t title, int h
         }
     }
 #endif
+    // issue #204:窗口重建时刷新截图 GPU 目标(旧上下文对象随 CloseWindow 失效)
+    xt_shot_release_gpu();
+    xt_shot_fbo_unavailable = 0;
     InitWindow((int)xt_ni(w), (int)xt_ni(h), xt_get_cstr(title));
     xt_window_close_requested = 0; /* 新窗口重置"请求关闭"标志(issue #47) */
     xt_window_closed = 0; /* 新窗口重置"已关闭"幂等标记(issue #56) */
@@ -323,6 +347,7 @@ void XT_CloseWindow(void) {
         free(xt_shot_pending);
         xt_shot_pending = NULL;
     }
+    xt_shot_release_gpu();
     CloseWindow();
 }
 
@@ -480,18 +505,116 @@ void XT_BeginDrawing(void) {
 // 截图取帧前必须 flush rlgl 批次:LoadImageFromScreen 直接 glReadPixels,
 // 不 flush 时本帧尚未提交的图元不在 framebuffer(实测截图缺最后一批绘制)。
 extern void rlDrawRenderBatchActive(void);
+// rlgl 内部接口(随 libraylib.a 导出;此处声明避免 include 完整 rlgl.h 的 GL 头依赖)
+extern unsigned int rlLoadTexture(const void* data, int width, int height, int format, int mipmapCount);
+extern void rlUnloadTexture(unsigned int id);
+extern unsigned int rlLoadFramebuffer(void);
+extern void rlUnloadFramebuffer(unsigned int id);
+extern void rlFramebufferAttach(unsigned int id, unsigned int texId, int attachType, int texType, int mipLevel);
+extern int rlFramebufferComplete(unsigned int id);
+extern void rlBindFramebuffer(unsigned int target, unsigned int framebuffer);
+extern void rlBlitFramebuffer(int srcX, int srcY, int srcWidth, int srcHeight, int dstX, int dstY, int dstWidth, int dstHeight, unsigned int bufferMask);
+extern void glReadPixels(int x, int y, int width, int height, unsigned int format, unsigned int type, void* data);
+
+#define XT_SHOT_GL_RGBA              0x1908u
+#define XT_SHOT_GL_UNSIGNED_BYTE     0x1401u
+#define XT_SHOT_GL_COLOR_BUFFER_BIT  0x00004000u
+#define XT_SHOT_GL_READ_FRAMEBUFFER  0x8CA8u
+#define XT_SHOT_GL_DRAW_FRAMEBUFFER  0x8CA9u
+#define XT_SHOT_RL_RGBA8             7       /* RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 */
+#define XT_SHOT_RL_ATTACH_COLOR0     0       /* RL_ATTACHMENT_COLOR_CHANNEL0 */
+#define XT_SHOT_RL_ATTACH_TEX2D      100     /* RL_ATTACHMENT_TEXTURE2D */
+
+static void xt_shot_release_gpu(void) {
+    if (xt_shot_fbo) { rlUnloadFramebuffer(xt_shot_fbo); xt_shot_fbo = 0; }
+    if (xt_shot_tex) { rlUnloadTexture(xt_shot_tex); xt_shot_tex = 0; }
+    xt_shot_fbo_w = 0;
+    xt_shot_fbo_h = 0;
+}
+
+// 确保复用像素缓冲 + 单样本 FBO 就绪;FBO 不可用时返回 0,由调用方回退旧路径。
+static int xt_shot_ensure(int w, int h) {
+    if (w <= 0 || h <= 0) return 0;
+    size_t need = (size_t)w * (size_t)h * 4u;
+    if (xt_shot_pixels_cap < need) {
+        unsigned char* np = (unsigned char*)realloc(xt_shot_pixels, need);
+        if (!np) return 0;
+        xt_shot_pixels = np;
+        xt_shot_pixels_cap = need;
+    }
+    if (xt_shot_fbo && xt_shot_fbo_w == w && xt_shot_fbo_h == h) return 1;
+    xt_shot_release_gpu();
+    if (xt_shot_fbo_unavailable) return 0;
+    unsigned int tex = rlLoadTexture(NULL, w, h, XT_SHOT_RL_RGBA8, 1);
+    if (!tex) { xt_shot_fbo_unavailable = 1; return 0; }
+    unsigned int fbo = rlLoadFramebuffer();
+    if (!fbo) { rlUnloadTexture(tex); xt_shot_fbo_unavailable = 1; return 0; }
+    rlFramebufferAttach(fbo, tex, XT_SHOT_RL_ATTACH_COLOR0, XT_SHOT_RL_ATTACH_TEX2D, 0);
+    int ok = rlFramebufferComplete(fbo);
+    // rlFramebufferComplete 会把 GL_FRAMEBUFFER 留在该 FBO 上;立刻恢复默认帧缓冲
+    rlBindFramebuffer(XT_SHOT_GL_READ_FRAMEBUFFER, 0);
+    rlBindFramebuffer(XT_SHOT_GL_DRAW_FRAMEBUFFER, 0);
+    if (!ok) { rlUnloadFramebuffer(fbo); rlUnloadTexture(tex); xt_shot_fbo_unavailable = 1; return 0; }
+    xt_shot_tex = tex;
+    xt_shot_fbo = fbo;
+    xt_shot_fbo_w = w;
+    xt_shot_fbo_h = h;
+    return 1;
+}
+
+// 读回当前帧到 xt_shot_pixels(复用);成功返回 1。
+static int xt_shot_capture(int w, int h) {
+    if (!xt_shot_ensure(w, h)) return 0;
+    // 把 MSAA 默认帧缓冲 resolve 到单样本 FBO;随后只从该 FBO 读回。
+    rlBindFramebuffer(XT_SHOT_GL_READ_FRAMEBUFFER, 0);
+    rlBindFramebuffer(XT_SHOT_GL_DRAW_FRAMEBUFFER, xt_shot_fbo);
+    rlBlitFramebuffer(0, 0, w, h, 0, 0, w, h, XT_SHOT_GL_COLOR_BUFFER_BIT);
+    rlBindFramebuffer(XT_SHOT_GL_READ_FRAMEBUFFER, xt_shot_fbo);
+    rlBindFramebuffer(XT_SHOT_GL_DRAW_FRAMEBUFFER, 0);
+    glReadPixels(0, 0, w, h, XT_SHOT_GL_RGBA, XT_SHOT_GL_UNSIGNED_BYTE, xt_shot_pixels);
+    rlBindFramebuffer(XT_SHOT_GL_READ_FRAMEBUFFER, 0);
+    rlBindFramebuffer(XT_SHOT_GL_DRAW_FRAMEBUFFER, 0);
+    // glReadPixels 自下而上;翻转到自上而下(与 raylib rlReadScreenPixels 同口径,
+    // 并强制 alpha=255,避免清屏 alpha=0 时 PNG 全透明)
+    unsigned char* px = xt_shot_pixels;
+    for (int y = h - 1; y >= h / 2; y--) {
+        for (int x = 0; x < w * 4; x += 4) {
+            unsigned int s = (unsigned int)((h - 1 - y) * w * 4 + x);
+            unsigned int e = (unsigned int)(y * w * 4 + x);
+            unsigned char r = px[s], g = px[s + 1], b = px[s + 2];
+            px[s] = px[e]; px[s + 1] = px[e + 1]; px[s + 2] = px[e + 2]; px[s + 3] = 255;
+            px[e] = r; px[e + 1] = g; px[e + 2] = b; px[e + 3] = 255;
+        }
+    }
+    return 1;
+}
 
 void XT_EndDrawing(void) {
     // issue #92:抓帧必须在交换缓冲之前完成。
     if (xt_shot_pending) {
         rlDrawRenderBatchActive();
-        Image img = LoadImageFromScreen();
-        if (img.data) {
+        int sw = GetRenderWidth();
+        int sh = GetRenderHeight();
+        int captured = xt_shot_capture(sw, sh);
+        if (captured) {
+            // issue #204:image 借用复用缓冲,ExportImage 只读不持有;不得 UnloadImage。
+            Image img = { 0 };
+            img.data = (void*)xt_shot_pixels;
+            img.width = sw;
+            img.height = sh;
+            img.mipmaps = 1;
+            img.format = XT_SHOT_RL_RGBA8;
             ExportImage(img, xt_shot_pending);
-            UnloadImage(img);
         } else {
-            fprintf(stderr, "[渲染库][错误] 截图:无法读取当前帧缓冲,未写出 %s(窗口未初始化或渲染上下文丢失)\n",
-                    xt_shot_pending);
+            // FBO 路径不可用(极老 GL/上下文异常):回退 raylib 一次性读回,保持功能不坏。
+            Image img = LoadImageFromScreen();
+            if (img.data) {
+                ExportImage(img, xt_shot_pending);
+                UnloadImage(img);
+            } else {
+                fprintf(stderr, "[渲染库][错误] 截图:无法读取当前帧缓冲,未写出 %s(窗口未初始化或渲染上下文丢失)\n",
+                        xt_shot_pending);
+            }
         }
         free(xt_shot_pending);
         xt_shot_pending = NULL;
