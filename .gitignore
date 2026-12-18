@@ -76,6 +76,7 @@ history.md
 !/release/make_pkg.sh
 !/release/xuantie_setup.iss
 !/release/RELEASE_*.md
+!/release/ChineseSimplified.isl
 release_manifest.md
 /*.c
 /*.xt
