@@ -709,7 +709,7 @@ body {
   background: var(--bg-deep);
   overflow-x: auto; overflow-y: hidden;
 }
-/* Tab 栏最右端:UI 设计器开关(开启后编辑器区整体切换为设计器视图) */
+/* Tab 栏最右端:Markdown 阅读/源码切换等视图开关 */
 #tabbar-row { align-items: center; }
 .tbtoggle { flex: 0 0 auto; align-self: center; width: 30px; height: 26px; margin-right: 4px; border-radius: 4px; color: var(--fg-dim); }
 .tbtoggle:hover { color: var(--fg); }
@@ -722,7 +722,10 @@ body {
   background: transparent; color: var(--fg-dim);
   border-right: 1px solid var(--border);
   cursor: pointer; white-space: nowrap; font-size: 12.5px;
+  user-select: none; -webkit-user-select: none;
 }
+.tab.tab-dragging { opacity: 0.55; background: var(--bg-active); }
+#tabbar.tab-reordering { cursor: grabbing; }
 .tab.active { background: var(--bg); color: var(--fg); border-top: 1px solid var(--accent); }
 .tab .tname { overflow: hidden; text-overflow: ellipsis; }
 .tab.preview .tname { font-style: italic; opacity: 0.82; }
@@ -735,6 +738,9 @@ body {
 }
 .tab .tclose .codicon { font-size: 13px; }
 .tab .tclose:hover { background: var(--bg-active); color: var(--fg); }
+
+/* ============ 诊断悬浮:隐藏 Monaco 内置快速修复占位(本 IDE 在悬浮正文提供忽略操作) ============ */
+.monaco-hover .hover-row.status-bar .actions > div:not(.action-container) { display: none !important; }
 
 #editor-host { flex: 1 1 0; position: relative; min-height: 0; }
 #monaco-host { position: absolute; inset: 0; }
@@ -1387,276 +1393,6 @@ body.light .md-reader .md-reader-error {
 .ai-fb-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
 .ai-fb-msg { margin-right: auto; font-size: 12px; color: #e5534b; white-space: pre-wrap; }
 
-/* ---------- UI 设计器(编辑器内嵌模式;Tab 栏右侧开关切换) ---------- */
-#monaco-host.hidden { display: none; }
-#designer-host {
-  position: absolute; inset: 0; z-index: 9;
-  display: flex; flex-direction: column; min-height: 0;
-  background: var(--bg);
-}
-#designer-host.hidden { display: none; }
-.ds-toolbar { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--border); background: var(--bg-panel); }
-.ds-title { font-weight: 600; font-size: 13px; }
-.ds-sub { color: var(--fg-dim); font-size: 12px; }
-.ds-picker {
-  background: var(--bg-input, rgba(0, 0, 0, 0.2)); color: inherit;
-  border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; font: inherit; font-size: 12px;
-}
-.ds-badge { margin-left: auto; font-size: 12px; color: var(--fg-dim); }
-.ds-badge.ok { color: var(--ok); }
-.ds-badge.warn { color: var(--warn); }
-.ds-btn { background: none; border: none; color: var(--fg-dim); cursor: pointer; padding: 2px 5px; border-radius: 4px; }
-.ds-btn:hover { color: var(--fg); background: var(--bg-hover); }
-.ds-body { flex: 1; display: flex; min-height: 0; }
-.ds-canvas {
-  flex: 1; overflow: auto; padding: 18px;
-  user-select: none; /* 拖拽平移时不选中画布文本 */
-  background:
-    repeating-conic-gradient(rgba(255, 255, 255, 0.02) 0% 25%, transparent 0% 50%) 0 0 / 24px 24px,
-    var(--bg-deep);
-}
-/* 按住左/中/右键拖动即平移视区(见 panel.ts);未移动的单击仍作选择 */
-.ds-canvas.ds-panning, .ds-canvas.ds-panning * { cursor: grabbing; }
-/* 画布与属性面板之间的分隔条:左右拖动改面板宽 */
-.ds-split { flex: none; width: 5px; cursor: col-resize; background: var(--bg-panel); border-left: 1px solid var(--border); }
-.ds-split:hover, .ds-split.dragging { background: var(--accent-dim); }
-body.ds-col-resize, body.ds-col-resize * { cursor: col-resize; }
-.ds-frame {
-  position: relative; margin: 0 auto;
-  background: #16181d; /* 应用窗口背景色在区外(应用第三参),画布用中性底色 */
-  border: 1px solid var(--border); box-shadow: 0 6px 26px rgba(0, 0, 0, 0.45);
-}
-.ds-node { position: absolute; box-sizing: border-box; }
-.ds-node:hover { outline: 1px dashed rgba(232, 132, 44, 0.55); }
-.ds-node.ds-sel { outline: 2px solid var(--accent); outline-offset: -1px; }
-/* 八角缩放手柄(仅选中节点内渲染;data-h 供 panel.ts 判落点) */
-.ds-h { position: absolute; width: 7px; height: 7px; background: var(--bg); border: 1px solid var(--accent); border-radius: 1px; z-index: 3; }
-.ds-h-nw { left: -4px; top: -4px; cursor: nwse-resize; }
-.ds-h-n  { left: calc(50% - 3.5px); top: -4px; cursor: ns-resize; }
-.ds-h-ne { right: -4px; top: -4px; cursor: nesw-resize; }
-.ds-h-e  { right: -4px; top: calc(50% - 3.5px); cursor: ew-resize; }
-.ds-h-se { right: -4px; bottom: -4px; cursor: nwse-resize; }
-.ds-h-s  { left: calc(50% - 3.5px); bottom: -4px; cursor: ns-resize; }
-.ds-h-sw { left: -4px; bottom: -4px; cursor: nesw-resize; }
-.ds-h-w  { left: -4px; top: calc(50% - 3.5px); cursor: ew-resize; }
-/* 拖拽中:画布内一律显示移动/缩放光标 */
-.ds-canvas.ds-dragging, .ds-canvas.ds-dragging * { cursor: move; }
-.ds-canvas.ds-sizing, .ds-canvas.ds-sizing * { cursor: nwse-resize; }
-/* 吸附参考线(挂在画布框上,不参与命中) */
-.ds-guide-line { position: absolute; background: var(--accent); opacity: 0.85; pointer-events: none; z-index: 9; }
-.ds-guide-x { width: 1px; }
-.ds-guide-y { height: 1px; }
-/* 控件库拖拽:落点节点虚线高亮 / 画布空白处高亮整框 */
-.ds-node.ds-drop { outline: 2px dashed var(--accent) !important; outline-offset: -1px; background: rgba(232, 132, 44, 0.10); }
-.ds-frame.ds-drop-root { outline: 2px dashed var(--accent); outline-offset: -1px; }
-/* 控件树(Godot 场景树式):缩进 + 折叠箭头 + 图标 + 名称 */
-.ds-tree {
-  flex: none; width: 188px; display: flex; flex-direction: column; min-height: 0;
-  background: var(--bg-panel); border-right: 1px solid var(--border);
-}
-.ds-tree-head {
-  display: flex; align-items: center; gap: 6px; padding: 7px 10px;
-  border-bottom: 1px solid var(--border); color: var(--fg); font-size: 12px; font-weight: 600;
-}
-.ds-tree-body { flex: 1; overflow: auto; padding: 4px 0 12px; }
-.ds-trow {
-  display: flex; align-items: center; gap: 5px; height: 22px; padding-right: 8px;
-  cursor: pointer; font-size: 12px; color: var(--fg);
-  border-left: 2px solid transparent; white-space: nowrap;
-}
-.ds-trow:hover { background: var(--bg-hover); }
-.ds-trow.sel { background: var(--bg-active); border-left-color: var(--accent); }
-.ds-tw { flex: none; width: 12px; font-size: 11px; color: var(--fg-dim); }
-.ds-tico { flex: none; font-size: 12px; color: var(--fg-dim); }
-.ds-trow.sel .ds-tico { color: var(--accent); }
-.ds-tlabel { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.ds-tline { flex: none; color: var(--fg-dim); font-size: 10.5px; }
-.ds-tree-empty { color: var(--fg-dim); font-size: 12px; padding: 10px; }
-/* 初始化渲染窗口:强调按钮(设计稿 → 可运行窗口) */
-.ds-init {
-  border: 1px solid var(--accent-dim); border-radius: 4px;
-  padding: 2px 9px; color: var(--accent); font-size: 12px; background: transparent;
-}
-.ds-init:hover { background: var(--accent-dim); color: #fff; }
-/* 自绘下拉(替代原生 select:WebView2 的原生弹层不跟随 color-scheme,暗色下是亮块) */
-.ds-dd {
-  display: inline-flex; align-items: center; gap: 6px; max-width: 100%;
-  background: var(--bg-input, rgba(0, 0, 0, 0.25)); color: inherit;
-  border: 1px solid var(--border); border-radius: 4px; padding: 2px 6px;
-  font: inherit; font-size: 12px; cursor: pointer; text-align: left;
-}
-.ds-dd:hover { border-color: var(--fg-dim); }
-.ds-dd .ds-dd-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ds-dd .codicon { font-size: 12px; color: var(--fg-dim); }
-.ds-swatch { flex: none; width: 12px; height: 12px; border-radius: 2px; border: 1px solid var(--border); }
-.ds-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
-.ds-act { border: 1px solid var(--border); padding: 2px 7px; font-size: 12px; }
-/* 属性行(可编辑):键 + 控件 + 行尾还原 */
-.ds-prow { display: flex; gap: 6px; padding: 1px 2px; align-items: center; border-radius: 3px; }
-.ds-prow:nth-child(odd) { background: rgba(255, 255, 255, 0.022); }
-.ds-prow:hover { background: var(--bg-hover); }
-.ds-prow .ds-pk { flex: none; width: 84px; color: var(--fg-dim); font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
-.ds-pctl { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; min-width: 0; flex: 1; }
-.ds-pv { color: var(--fg); font-size: 12px; word-break: break-all; }
-.ds-rev {
-  flex: none; width: 18px; height: 18px; line-height: 16px; text-align: center;
-  background: none; border: none; border-radius: 3px; color: var(--fg-dim);
-  cursor: pointer; font-size: 12px; opacity: 0;
-}
-.ds-prow:hover .ds-rev { opacity: 1; }
-.ds-rev:hover { color: var(--accent); background: var(--bg-active); }
-/* 节点标题栏 + 筛选框(Godot 检视器风) */
-.ds-nhead { display: flex; align-items: center; gap: 6px; padding: 2px 2px 6px; flex-wrap: wrap; }
-.ds-chip {
-  background: var(--accent-dim); color: #fff; border-radius: 3px;
-  padding: 1px 7px; font-size: 12px; font-weight: 600;
-}
-.ds-chip-dim { color: var(--fg-dim); font-size: 11.5px; }
-.ds-chip-var { color: var(--fg); font-size: 12px; }
-.ds-search { width: 100%; margin-bottom: 6px; }
-/* 分组段(可折叠):标题条 + 内容 */
-.ds-ghead {
-  display: flex; align-items: center; gap: 5px; cursor: pointer;
-  padding: 3px 6px; margin: 8px 0 2px; border-radius: 3px;
-  background: rgba(255, 255, 255, 0.045); color: var(--fg);
-  font-size: 12px; font-weight: 600;
-}
-.ds-ghead:hover { background: rgba(255, 255, 255, 0.075); }
-.ds-ghead .codicon { font-size: 12px; color: var(--fg-dim); }
-.ds-ghead.collapsed { color: var(--fg-dim); }
-.ds-gbody.hidden { display: none; }
-.ds-addrow { margin: 8px 0 2px; }
-.ds-in {
-  background: var(--bg-input, rgba(0, 0, 0, 0.25)); color: inherit;
-  border: 1px solid var(--border); border-radius: 4px; padding: 2px 5px;
-  font: inherit; font-size: 12px; min-width: 0;
-}
-.ds-in:focus { outline: 1px solid var(--accent-dim); border-color: var(--accent-dim); }
-.ds-num { width: 76px; }
-.ds-edge { width: 52px; }
-.ds-text { width: 100%; }
-.ds-chk { width: 14px; height: 14px; accent-color: var(--accent); }
-.ds-hex { color: var(--fg-dim); font-size: 11.5px; }
-.ds-edge-tag { color: var(--fg-dim); font-size: 10.5px; }
-.ds-ro { color: var(--fg-dim); font-size: 10.5px; border: 1px solid var(--border); border-radius: 3px; padding: 0 4px; }
-.ds-label { display: inline-block; color: var(--fg); white-space: pre; overflow: hidden; }
-.ds-label.ds-center { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; }
-.ds-label.ds-dyn { font-style: italic; color: #c792ea; } /* 状态绑定占位 */
-.ds-label.ds-placeholder { color: var(--fg-dim); padding: 2px 6px; }
-.ds-label.ds-ph { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; color: var(--fg-dim); font-size: 18px; }
-.ds-guide { border: 1px dashed rgba(255, 255, 255, 0.18) !important; }
-.ds-guide-tag { position: absolute; right: 2px; bottom: 0; font-size: 10px; color: rgba(255, 255, 255, 0.35); }
-.ds-empty { color: var(--fg-dim); font-size: 13px; white-space: pre-wrap; padding: 24px; }
-.ds-empty-btns { display: flex; gap: 8px; margin-top: 14px; }
-.ds-insp {
-  width: 320px; flex: none; overflow: auto; padding: 8px 0 14px;
-  font-size: 12px; line-height: 1.5;
-}
-.ds-insp > * { margin-left: 10px; margin-right: 10px; }
-.ds-insp-hint { color: var(--fg-dim); }
-/* ---- 控件库(独立面板:画布与检视之间) ---- */
-.ds-lib { flex: none; width: 128px; display: flex; flex-direction: column; min-height: 0; background: var(--bg-panel); border-left: 1px solid var(--border); }
-.ds-lib-head {
-  display: flex; align-items: center; gap: 6px; padding: 7px 10px;
-  border-bottom: 1px solid var(--border); color: var(--fg); font-size: 12px; font-weight: 600;
-}
-.ds-lib-list { flex: 1; overflow: auto; padding: 6px 6px 12px; }
-.ds-lib-group { margin: 8px 4px 4px; color: var(--fg-dim); font-size: 11px; letter-spacing: 0.4px; }
-.ds-lib-item {
-  display: block; width: 100%; text-align: left; margin: 2px 0; padding: 4px 8px;
-  background: var(--bg-deep); color: var(--fg);
-  border: 1px solid var(--border); border-radius: 4px;
-  font: inherit; font-size: 12px; cursor: pointer;
-}
-.ds-lib-item:hover { background: var(--bg-hover); border-color: var(--accent-dim); color: var(--accent); }
-.ds-lib-item:active { background: var(--bg-active); }
-.ds-lib-item { cursor: grab; }
-.ds-lib-item:active { cursor: grabbing; }
-/* ---- 检视:节点标题 / 筛选 / 分组 / 属性行 ---- */
-.ds-nhead { display: flex; align-items: center; gap: 8px; padding: 6px 0 10px; flex-wrap: wrap; }
-.ds-chip { background: var(--accent-dim); color: #fff; border-radius: 4px; padding: 2px 8px; font-size: 12px; font-weight: 600; }
-.ds-chip-dim { color: var(--fg-dim); font-size: 11.5px; }
-.ds-chip-var { color: var(--fg); font-size: 12px; }
-.ds-search { width: 100%; }
-.ds-ghead {
-  display: flex; align-items: center; gap: 6px; cursor: pointer;
-  padding: 5px 8px; margin: 10px 0 4px; border-radius: 4px;
-  background: rgba(255, 255, 255, 0.05); color: var(--fg);
-  font-size: 12px; font-weight: 600; letter-spacing: 0.3px;
-}
-.ds-ghead:first-of-type { margin-top: 2px; }
-.ds-ghead:hover { background: rgba(255, 255, 255, 0.085); }
-.ds-ghead .codicon { font-size: 12px; color: var(--fg-dim); }
-.ds-ghead.collapsed { color: var(--fg-dim); }
-.ds-gbody { padding: 1px 0 4px; }
-.ds-gbody.hidden { display: none; }
-.ds-prow {
-  display: grid; grid-template-columns: 88px minmax(0, 1fr) 20px;
-  align-items: center; gap: 6px; min-height: 26px; padding: 2px 2px;
-  border-radius: 3px;
-}
-.ds-prow.dim .ds-pk { opacity: 0.55; }
-.ds-prow:hover { background: var(--bg-hover); }
-.ds-pk { color: var(--fg-dim); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ds-pv { color: var(--fg); font-size: 12px; word-break: break-all; }
-.ds-pctl { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.ds-pctl > .ds-in, .ds-pctl > .ds-dd { flex: 1 1 auto; min-width: 0; }
-.ds-rev {
-  width: 20px; height: 20px; line-height: 18px; text-align: center;
-  background: none; border: none; border-radius: 3px; color: var(--fg-dim);
-  cursor: pointer; font-size: 12px; opacity: 0; transition: opacity 0.1s;
-}
-.ds-prow:hover .ds-rev { opacity: 1; }
-.ds-rev:hover { color: var(--accent); background: var(--bg-active); }
-.ds-note-inline { color: var(--fg-dim); font-size: 11.5px; padding: 2px 2px 6px; }
-.ds-sec { margin: 12px 0 4px; color: var(--accent); font-size: 12px; font-weight: 600; }
-.ds-row { display: flex; gap: 8px; padding: 2px 0; align-items: baseline; }
-.ds-k { flex: none; min-width: 76px; color: var(--fg-dim); }
-.ds-v { color: var(--fg); word-break: break-all; white-space: pre-wrap; }
-.ds-issues { padding: 8px 14px 0; max-height: 140px; overflow: auto; border-top: 1px solid var(--border); }
-.ds-issues-head { color: var(--warn); font-size: 12.5px; margin-bottom: 4px; }
-.ds-issue { color: var(--fg-dim); font-size: 12px; padding: 1px 0; }
-/* ---- 图标控件(lib/UI v1.8.0):画布内联 SVG / 属性面板「选图标」/ 选择器弹层 ---- */
-/* 画布:图标按 图标尺寸 缩放并绝对居中;颜色走 CSS currentColor(数据里 stroke/fill 已是 currentColor) */
-.ds-icon {
-  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
-  display: block; pointer-events: none; overflow: hidden;
-}
-.ds-icon svg { display: block; width: 100%; height: 100%; }
-/* 属性面板:图标源行的小预览 + 「选图标」按钮 */
-.ds-icon-prev {
-  flex: none; width: 20px; height: 20px; display: inline-flex;
-  align-items: center; justify-content: center; color: var(--fg);
-}
-.ds-icon-prev svg { width: 18px; height: 18px; display: block; }
-.ds-icon-prev.empty { color: var(--fg-dim); font-size: 14px; }
-.ds-icon-pickbtn {
-  flex: none; border: 1px solid var(--border); border-radius: 4px;
-  padding: 2px 8px; font-size: 12px; color: var(--fg-dim);
-}
-.ds-icon-pickbtn:hover { border-color: var(--accent-dim); color: var(--accent); background: var(--bg-hover); }
-/* 选择器弹层:搜索框 + 计数 + 可滚动网格(每项 内联 SVG + 中文名,title 给英文 ID) */
-.ds-icon-picker { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
-.ds-icon-search { width: 100%; height: 30px; }
-.ds-icon-count { color: var(--fg-dim); font-size: 11.5px; }
-.ds-icon-grid {
-  display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
-  gap: 6px; max-height: 46vh; overflow: auto; padding: 2px; align-content: start;
-}
-.ds-icon-cell {
-  display: flex; flex-direction: column; align-items: center; gap: 4px;
-  padding: 7px 4px 5px; background: var(--bg-deep); color: var(--fg);
-  border: 1px solid var(--border); border-radius: 6px;
-  cursor: pointer; font: inherit; overflow: hidden;
-}
-.ds-icon-cell:hover { border-color: var(--accent); background: var(--bg-hover); }
-.ds-icon-cell.sel { border-color: var(--accent); background: var(--bg-active); }
-.ds-icon-cell-svg { display: inline-flex; width: 22px; height: 22px; color: var(--fg); }
-.ds-icon-cell-svg svg { width: 100%; height: 100%; display: block; }
-.ds-icon-cell-name {
-  width: 100%; text-align: center; color: var(--fg-dim); font-size: 11px;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
 /* 滚动条统一 */
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: #424242; border-radius: 5px; }

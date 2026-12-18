@@ -7,6 +7,7 @@ import 'katex/dist/katex.min.css';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { DOC_PAGES, METHOD_DOCS, type DocPage } from '../docs/api-docs.generated';
+import { methodEntryKey, pickMethodTarget, type MethodKeyEntry } from './docs-nav';
 import { showToast } from './dialogs';
 import './docs-book.css';
 
@@ -67,6 +68,8 @@ export class DocsBook {
   private currentPageId = '';
   private navEntries: { el: HTMLElement; search: string }[] = [];
   private navDetails: HTMLDetailsElement[] = [];
+  /** 侧栏实际展示的成员(不含仅出现在手册正文里的方法);用于按目标键/同名回退选高亮 */
+  private navMethods: (MethodKeyEntry & { key: string })[] = [];
 
   constructor(private readonly opts: DocsBookOptions = {}) {
     this.root = document.createElement('div');
@@ -190,11 +193,13 @@ export class DocsBook {
     this.filterNav();
   }
 
-  openMethod(name: string): void {
+  openMethod(name: string, targetKey?: string): void {
     this.root.classList.remove('hidden');
     const entries = METHOD_DOCS.filter((m) => m.name === name);
     this.currentPageId = `method:${name}`;
-    this.markActive(`method:${name}`);
+    // 点击侧栏某组成员时传精确 key,只选中/展开该成员所在组;
+    // Ctrl+点击、深链 method:<名> 无组上下文时只回退到首个同名候选,不再全选/全展开。
+    this.markActive(pickMethodTarget(this.navMethods, name, targetKey ?? null) ?? '');
     this.content.scrollTop = 0;
     if (entries.length === 0) {
       this.content.innerHTML = `<article class="docs-article"><h1>${escapeHtml(name)}</h1><p>API 文档中暂未收录方法 <code>${escapeHtml(name)}</code>。</p></article>`;
@@ -215,7 +220,11 @@ export class DocsBook {
         ].join('\n');
       })
       .join('\n');
-    const md = [`# 方法：${name}`, '', '> 语言内建方法。悬停与 Ctrl+点击共用本索引。', '', sections].join('\n');
+    const primary = entries.find((e) => e.group === '语言内建' || e.group === '库 API');
+    const note = primary?.group === '语言内建'
+      ? '语言内建方法。悬停与 Ctrl+点击共用本索引。'
+      : 'API 方法。悬停与 Ctrl+点击共用本索引。';
+    const md = [`# 方法：${name}`, '', `> ${note}`, '', sections].join('\n');
     this.content.innerHTML = this.renderMarkdown(md, `method:${name}`);
     this.search.value = '';
     this.filterNav();
@@ -235,6 +244,7 @@ export class DocsBook {
     this.nav.innerHTML = '';
     this.navEntries = [];
     this.navDetails = [];
+    this.navMethods = [];
     const section = (title: string): HTMLElement => {
       const h = document.createElement('div');
       h.className = 'docs-nav-group';
@@ -257,13 +267,40 @@ export class DocsBook {
       this.navDetails.push(d);
       return d;
     };
-    const item = (parent: HTMLElement, label: string, key: string, search: string, cls = ''): void => {
+    const item = (
+      parent: HTMLElement,
+      label: string,
+      key: string,
+      search: string,
+      cls = '',
+      methodName = '',
+    ): void => {
       const b = document.createElement('button');
       b.className = 'docs-nav-item' + (cls ? ' ' + cls : '');
       b.textContent = label;
       b.dataset.key = key;
+      if (methodName) b.dataset.methodName = methodName;
       parent.appendChild(b);
       this.navEntries.push({ el: b, search });
+    };
+    const methodItem = (parent: HTMLElement, e: (typeof METHOD_DOCS)[number]): void => {
+      const entry: MethodKeyEntry & { key: string } = {
+        key: methodEntryKey(e),
+        group: e.group,
+        pageId: e.pageId,
+        receiver: e.receiver,
+        name: e.name,
+        signature: e.signature,
+      };
+      this.navMethods.push(entry);
+      item(
+        parent,
+        e.name,
+        entry.key,
+        `${e.name} ${e.receiver} ${e.pageTitle} ${e.signature}`,
+        'docs-nav-method',
+        e.name,
+      );
     };
 
     const order = ['数组', '字节', '字符串', '字', '字典', '结果', '文件', '系统', '时', '数学', '进程'];
@@ -291,7 +328,7 @@ export class DocsBook {
       for (const [pageTitle, entries] of sortedGroups(builtin)) {
         const d = details(`${pageTitle} (${entries.length})`);
         for (const e of entries.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))) {
-          item(d, e.name, `method:${e.name}`, `${e.name} ${e.receiver} ${e.pageTitle} ${e.signature}`, 'docs-nav-method');
+          methodItem(d, e);
         }
       }
     }
@@ -302,7 +339,7 @@ export class DocsBook {
       for (const [pageTitle, entries] of [...lib.entries()].sort((a, b) => a[0].localeCompare(b[0], 'zh-CN'))) {
         const d = details(`${pageTitle} (${entries.length})`);
         for (const e of entries.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))) {
-          item(d, e.name, `method:${e.name}`, `${e.name} ${e.receiver} ${e.pageTitle} ${e.signature}`, 'docs-nav-method');
+          methodItem(d, e);
         }
       }
     }
@@ -325,14 +362,21 @@ export class DocsBook {
     const btn = (ev.target as HTMLElement).closest<HTMLElement>('.docs-nav-item');
     if (!btn?.dataset.key) return;
     const key = btn.dataset.key;
-    if (key.startsWith('method:')) this.openMethod(key.slice('method:'.length));
-    else if (key.startsWith('page:')) this.openPage(key.slice('page:'.length));
+    if (key.startsWith('method:')) {
+      const name = btn.dataset.methodName ?? '';
+      if (name) this.openMethod(name, key);
+    } else if (key.startsWith('page:')) this.openPage(key.slice('page:'.length));
   }
 
   private markActive(key: string): void {
+    if (!key) {
+      for (const it of this.navEntries) it.el.classList.remove('active');
+      return;
+    }
     for (const it of this.navEntries) it.el.classList.toggle('active', it.el.dataset.key === key);
     const active = this.navEntries.find((it) => it.el.dataset.key === key)?.el;
     active?.scrollIntoView({ block: 'nearest' });
+    // 只展开命中成员自己所在的组;其他组即便有同名成员也不动
     active?.closest('details')?.setAttribute('open', '');
   }
 

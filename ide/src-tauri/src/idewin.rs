@@ -16,7 +16,8 @@ pub async fn open_ide_window(app: AppHandle) -> Result<(), String> {
     )
     .title("玄铁铸造厂")
     .inner_size(1200.0, 780.0)
-    .min_inner_size(960.0, 620.0);
+    .min_inner_size(960.0, 620.0)
+    .center();
     // 主窗口在 Windows 上由 setup 关掉系统边框,新窗口同样自绘标题栏
     #[cfg(target_os = "windows")]
     {

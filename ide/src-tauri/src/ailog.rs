@@ -62,6 +62,7 @@ pub async fn open_ai_console(app: tauri::AppHandle) -> Result<(), String> {
     .title("智器对话 控制台")
     .inner_size(900.0, 600.0)
     .min_inner_size(560.0, 360.0)
+    .center()
     .build()
     .map_err(|e| e.to_string())?;
     Ok(())

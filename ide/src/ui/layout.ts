@@ -14,7 +14,6 @@ export interface LayoutHandles {
   treeHost: HTMLElement;
   sidebarSplit: HTMLElement;
   tabbar: HTMLElement;
-  btnDesignerToggle: HTMLButtonElement;
   btnMdToggle: HTMLButtonElement;
   markdownHost: HTMLElement;
   designerHost: HTMLElement;
@@ -124,7 +123,6 @@ const TEMPLATE = `
     <div id="tabbar-row">
       <div id="tabbar"></div>
       <button class="ibtn tbtoggle hidden" id="btn-md-toggle" title="Markdown 阅读/源码(Ctrl+Shift+M)"><i class="codicon codicon-book"></i></button>
-      <button class="ibtn tbtoggle" id="btn-designer-toggle" title="UI 设计器(代码 ⇄ 界面视图)"><i class="codicon codicon-layout"></i></button>
     </div>
     <div id="editor-host">
       <div id="monaco-host"></div>
@@ -132,7 +130,7 @@ const TEMPLATE = `
       <div id="designer-host" class="hidden"></div>
       <div id="welcome">
         <div class="wl-logo">玄铁铸造厂</div>
-        <div class="wl-sub">玄铁语言官方 IDE · <span id="wl-ver">v0.9.0</span> · 打开或新建一个工程,开始铸造</div>
+        <div class="wl-sub">玄铁语言官方 IDE · <span id="wl-ver">v1.0.0-dev.1</span> · 打开或新建一个工程,开始铸造</div>
         <div class="wl-btns">
           <button class="wlbtn" id="wl-open">打开文件夹</button>
           <button class="wlbtn" id="wl-new">新建工程</button>
@@ -242,7 +240,6 @@ export function buildLayout(root: HTMLElement): LayoutHandles {
     treeHost: must(root, 'file-tree'),
     sidebarSplit: must(root, 'sidebar-split'),
     tabbar: must(root, 'tabbar'),
-    btnDesignerToggle: must(root, 'btn-designer-toggle') as HTMLButtonElement,
     btnMdToggle: must(root, 'btn-md-toggle') as HTMLButtonElement,
     markdownHost: must(root, 'markdown-host'),
     designerHost: must(root, 'designer-host'),
@@ -444,17 +441,23 @@ export function initWindowControls(L: LayoutHandles): void {
     L.winMax.addEventListener('click', toggleMax);
     L.winClose.addEventListener('click', () => void win.close());
     // 标题栏拖拽 + 双击切换(左键):
-    // 350ms 内第二次按下视为双击 → 切换最大化并阻止默认行为
-    // (避免双击落在按钮上时文字被选中/误触发单击动作);按钮/菜单等交互控件上不拖拽,
-    // 但仍参与双击判定,保证双击顶栏任意位置都能切换最大化。
+    // 只有「非交互的标题栏空白区」才参与拖拽与双击判定;350ms 内两次落在空白区视为双击。
+    // 按钮、菜单按钮、工具按钮、窗口控制以及展开后的下拉菜单(.dropdown/.menudrop/.dd-sub 等)
+    // 一律属于交互控件——既不以它们为起点拖拽窗口,也不把它们与标题栏空白拼成一次双击
+    // (否则点开菜单后立即点选项会被当成双击标题栏,触发最大化/还原并吞掉选项点击)。
     let lastDownAt = 0;
     let dblSuppressClick = false;
+    const INTERACTIVE_SEL =
+      'button, .menubar, a, input, select, textarea, .menu-anchor, .dropdown, .dd-item, .menudrop, .dd-sub, .has-sub, .ctx-menu, .winbtn';
+    const isInteractive = (t: HTMLElement): boolean => !!t.closest(INTERACTIVE_SEL);
     L.toolbar.addEventListener('mousedown', (e) => {
       if (e.button !== 0) return;
       const t = e.target as HTMLElement;
-      // 注意:.dropdown 必须算交互区——它是 div 而不是 button,漏掉会被当成标题栏拖动区,
-      // 于是 mousedown 触发窗口拖拽、click 永不发生(表现为"菜单能开、点项没反应")。
-      const onInteractive = !!t.closest('button, .menubar, a, input, select, textarea, .dropdown, .dd-item');
+      if (isInteractive(t)) {
+        // 交互控件/下拉菜单不属于标题栏:清零双击计时,也不触发 startDragging
+        lastDownAt = 0;
+        return;
+      }
       const now = Date.now();
       if (now - lastDownAt < 350) {
         lastDownAt = 0;
@@ -465,18 +468,23 @@ export function initWindowControls(L: LayoutHandles): void {
         return;
       }
       lastDownAt = now;
-      if (onInteractive) return; // 交互控件上不拖拽,但已记录时间供下一次双击判定
       void win.startDragging();
     });
     // 双击后的 click(第二次按下→抬起)不放行,避免误触发按钮单击动作
     L.toolbar.addEventListener('click', (e) => {
       if (dblSuppressClick) {
+        // 只吞掉标题栏空白区的双击尾随 click;交互控件/下拉菜单的点击一律放行
+        if (isInteractive(e.target as HTMLElement)) return;
         e.preventDefault();
         e.stopPropagation();
       }
     }, true);
-    // WKWebView 双击选中在第一次按下即开始,selectstart 阶段拦截最可靠
-    L.toolbar.addEventListener('selectstart', (e) => e.preventDefault());
+    // WKWebView 双击选中在第一次按下即开始,selectstart 阶段拦截最可靠;
+    // 但下拉菜单/交互控件内不拦截(它们不是标题栏,且可能承载可选文本/输入)
+    L.toolbar.addEventListener('selectstart', (e) => {
+      if (isInteractive(e.target as HTMLElement)) return;
+      e.preventDefault();
+    });
     void win.onResized(() => {
       if (isMac) {
         void invoke<boolean>('mac_maximized').then(syncMaxIcon).catch(() => undefined);

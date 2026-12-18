@@ -120,13 +120,10 @@ fn view_menu(app: &AppHandle) -> tauri::Result<Submenu<Wry>> {
     let bottom = MenuItemBuilder::with_id("view-bottom", "切换终端面板").accelerator("CmdOrCtrl+`").build(app)?;
     let sidebar = MenuItemBuilder::with_id("view-sidebar", "切换文件树侧栏").build(app)?;
     let ai = MenuItemBuilder::with_id("view-ai", "切换智器对话").build(app)?;
-    let designer = MenuItemBuilder::with_id("ui-designer", "UI 设计器(代码 ⇄ 界面)").build(app)?;
     SubmenuBuilder::new(app, "查看")
         .item(&bottom)
         .item(&sidebar)
         .item(&ai)
-        .item(&PredefinedMenuItem::separator(app)?)
-        .item(&designer)
         .build()
 }
 

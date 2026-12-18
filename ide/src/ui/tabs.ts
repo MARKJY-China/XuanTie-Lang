@@ -3,6 +3,7 @@ import * as monaco from 'monaco-editor';
 import { languageIdForPath } from '../lang/xt';
 import * as backend from '../backend';
 import { basename } from '../util';
+import { dropTargetByX, moveTab } from './tab-order';
 
 export interface TabHooks {
   onDidOpen(path: string, text: string): void;
@@ -39,6 +40,16 @@ interface OpenDoc {
   private activePath: string | null = null;
   /** 单击文件树产生的预览标签(唯一);编辑/双击后转正 */
   private previewPath: string | null = null;
+  /** 标签页拖拽排序状态(按住标签左右拖动改顺序;松手写回会话) */
+  private tabDrag: {
+    path: string;
+    tabEl: HTMLElement;
+    startX: number;
+    startY: number;
+    moved: boolean;
+  } | null = null;
+  /** 拖拽结束后抑制被拖标签的一次点击,避免松手误激活;仅针对该路径 */
+  private suppressTabClickPath: string | null = null;
 
   constructor(
     private tabBar: HTMLElement,
@@ -53,6 +64,76 @@ interface OpenDoc {
       this.refreshDirty(doc);
       this.hooks.onDidChange(doc.path, doc.model.getValue());
     });
+    window.addEventListener('pointermove', (e) => this.onTabPointerMove(e));
+    window.addEventListener('pointerup', () => this.finishTabDrag());
+    window.addEventListener('pointercancel', () => this.finishTabDrag());
+  }
+
+  private beginTabDrag(ev: PointerEvent, path: string, tabEl: HTMLElement): void {
+    if (ev.button !== 0) return;
+    if ((ev.target as HTMLElement).closest('.tclose')) return;
+    this.tabDrag = { path, tabEl, startX: ev.clientX, startY: ev.clientY, moved: false };
+  }
+
+  private onTabPointerMove(ev: PointerEvent): void {
+    const drag = this.tabDrag;
+    if (!drag) return;
+    if ((ev.buttons & 1) === 0) {
+      this.finishTabDrag();
+      return;
+    }
+    if (!drag.moved) {
+      const dx = ev.clientX - drag.startX;
+      const dy = ev.clientY - drag.startY;
+      // 横向阈值:避免按住标签时手抖触发排序;竖向优先留给页面滚动/其它交互
+      if (Math.abs(dx) < 6 || Math.abs(dx) < Math.abs(dy)) return;
+      drag.moved = true;
+      drag.tabEl.classList.add('tab-dragging');
+      this.tabBar.classList.add('tab-reordering');
+      document.body.classList.add('tab-reordering');
+      try {
+        drag.tabEl.setPointerCapture(ev.pointerId);
+      } catch {
+        // 指针已释放/不支持捕获时不影响窗口级监听
+      }
+    }
+    ev.preventDefault();
+    const target = dropTargetByX(this.order, drag.path, ev.clientX, (p) => {
+      const el = this.docs.get(p)?.tabEl;
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { left: r.left, right: r.right };
+    });
+    const next = moveTab(this.order, drag.path, target);
+    if (next.join('\u0000') !== this.order.join('\u0000')) {
+      this.order = next;
+      // DOM 顺序与 order 保持一致(appendChild 移动已存在节点,不重建标签)
+      for (const p of this.order) {
+        const el = this.docs.get(p)?.tabEl;
+        if (el) this.tabBar.appendChild(el);
+      }
+    }
+    // 靠近标签栏两端时自动滚动,便于拖到屏幕外的标签
+    const bar = this.tabBar.getBoundingClientRect();
+    if (ev.clientX < bar.left + 24) this.tabBar.scrollLeft = Math.max(0, this.tabBar.scrollLeft - 12);
+    else if (ev.clientX > bar.right - 24) this.tabBar.scrollLeft += 12;
+  }
+
+  private finishTabDrag(): void {
+    const drag = this.tabDrag;
+    this.tabDrag = null;
+    if (!drag) return;
+    drag.tabEl.classList.remove('tab-dragging');
+    this.tabBar.classList.remove('tab-reordering');
+    document.body.classList.remove('tab-reordering');
+    if (drag.moved) {
+      this.suppressTabClickPath = drag.path;
+      const draggedPath = drag.path;
+      window.setTimeout(() => {
+        if (this.suppressTabClickPath === draggedPath) this.suppressTabClickPath = null;
+      }, 250);
+      this.hooks.onSessionChange?.();
+    }
   }
 
   private active(): OpenDoc | undefined {
@@ -390,7 +471,15 @@ interface OpenDoc {
     closeIco.className = 'codicon codicon-close';
     closeBtn.appendChild(closeIco);
     tab.append(name, dot, closeBtn);
-    tab.addEventListener('click', () => this.activate(path));
+    tab.dataset.path = path;
+    tab.addEventListener('pointerdown', (e) => this.beginTabDrag(e, path, tab));
+    tab.addEventListener('click', () => {
+      if (this.suppressTabClickPath === path) {
+        this.suppressTabClickPath = null;
+        return;
+      }
+      this.activate(path);
+    });
     tab.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       e.stopPropagation();

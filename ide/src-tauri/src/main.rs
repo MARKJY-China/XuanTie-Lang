@@ -235,6 +235,8 @@ fn main() {
                     // 无边框:配置里 decorations=true 是给 macOS 的 Overlay 标题栏用的,
                     // Windows 上会画出原生边框、和自绘标题栏叠成双层框 —— 只对 Windows 关掉。
                     let _ = w.set_decorations(false);
+                    // 去掉原生边框后按最终窗口尺寸再居中一次,避免开局偏一角
+                    let _ = w.center();
                     shutdown_guard::install(app.handle().clone(), &w);
                 }
             }
@@ -367,6 +369,7 @@ fn rebuild_main_window(app: &tauri::AppHandle<tauri::Wry>) -> tauri::Result<()> 
         .title("玄铁铸造厂")
         .inner_size(1200.0, 780.0)
         .min_inner_size(960.0, 620.0)
+        .center()
         .title_bar_style(tauri::TitleBarStyle::Overlay)
         .hidden_title(true)
         .build()?;

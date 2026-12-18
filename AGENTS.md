@@ -214,3 +214,19 @@ GSC(Go 种子编译器)可执行文件永远命名为 `xt_gsc.exe`;XTC(玄铁自
   > 在 v1.0-rc.6 版本变更：……
   ```
 - 该规则适用于 `GUIDE/` 全部文档、`GUIDE/API/` 生成说明与文档站页面；新增/修改文档时一并遵守。
+
+---
+
+## 铸造厂（IDE）版本号规则（永久规则，2026-12-18 用户立）
+
+- **每一次改动铸造厂（`ide/`）都必须同步更新「关于」页面显示的版本号**；开发版格式为 `v<主>.<次>.<修订>-dev.<N>`。
+- 若用户没有明确指定新版本号，**只递增 `dev` 后缀**：`v1.0.0-dev.1` → `v1.0.0-dev.2`，不得擅自改主/次/修订号。
+- 当前基线：`v1.0.0-dev.1`（2026-12-18 规则更新时由 v0.9.0 提升；未发布的 v0.10.0 并入本版本）。Dev 代表开发版。
+- 版本号落点必须逐一同步：`ide/package.json`、`ide/package-lock.json`（根与 `packages[""]`）、`ide/src-tauri/tauri.conf.json`、`ide/src-tauri/Cargo.toml`、`ide/src-tauri/Cargo.lock`（`xuantie-foundry` 条目）、`ide/README.md`、`ide/src/ui/layout.ts` 欢迎页 fallback、`ide/versionLog.md`；关于弹窗通过 `getVersion()` 读取，以实际显示为准。
+- 改完铸造厂必须用 `ide\build.cmd` 重新构建 Release 并确认关于页版本显示。
+
+## 同类问题全面审计（永久规则，2026-12-18 用户立）
+
+- **用户指出一类问题时，必须主动审计并修复所有同类位置，不能只改用户列举的那一处。**
+- 例：改了 A 的文档参数名，就要扫完全部内置 API；改了信号插入，就要同时改 `addSignalFunction` 与 `openSignalCode`。
+- 汇报时必须列出审计范围、已修同类项、未处理项及原因；不确定时先查实际代码，严禁凭记忆或无根据猜测。

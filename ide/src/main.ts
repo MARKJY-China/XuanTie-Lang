@@ -1,5 +1,5 @@
 // 玄铁铸造厂 v0.1 —— 主胶水层:装配布局/编辑器/LSP/终端/运行/铁铺/文件树
-// v0.1 作用域纪律见 ide/AGENTS.md(调试器 UI / 插件系统 / Git 界面 / 控件设计器 = 禁区)
+// 作用域纪律见 ide/AGENTS.md(调试器 UI / 插件系统 / Git 界面 = 禁区;界面设计器已按 .xtui 方案换代)
 import * as monaco from 'monaco-editor';
 import editorWorker from 'monaco-editor/esm/vs/editor/editor.worker?worker';
 import jsonWorker from 'monaco-editor/esm/vs/language/json/json.worker?worker';
@@ -32,7 +32,9 @@ import { TabManager } from './ui/tabs';
 import { FileTree, isBinaryEditorPath, isRunnableFile } from './ui/filetree';
 import { ProblemsPanel } from './ui/problems';
 import { SelectionTools } from './ui/selection-tools';
-import { DesignerPanel } from './ui/designer/panel';
+import { XtuiDesigner } from './ui/xtui/designer';
+import { type XtuiComponent, type XtuiWindow } from './ui/xtui/model';
+import type { SignalDef } from './ui/xtui/schema';
 import { MarkdownReader } from './ui/md-reader';
 import { openDocsWindow } from './docs/bridge';
 import {
@@ -204,7 +206,7 @@ const tabs = new TabManager(
     onActivate: () => {
       updateEncodingDisplay();
       syncEditorView();
-      designerPanel.refreshIfOpen();
+      xtuiDesigner.refreshIfOpen();
     },
     onSessionChange: () => saveWorkspaceSession(),
     onContextMenu: (path, x, y) => showTabMenu(path, x, y),
@@ -351,76 +353,97 @@ async function refreshAiPrimer(): Promise<void> {
 let preflightState: PreflightState | null = null;
 const pfConsole = new PreflightConsole();
 
-// UI 设计器(Tab 栏右侧开关 ⇄ 编辑器内嵌视图):解析当前文件设计区 → 画布预览 + 编辑
-const designerPanel = new DesignerPanel(L.designerHost, {
+// 界面设计器(.xtui,绝对定位):激活 .xtui 文件时自动占用编辑器区。
+// 所有修改经 Monaco 模型整体替换写回(单步可撤销,保存/脏标记/会话恢复走既有标签链路)。
+/** 信号代码文件:优先界面文件的 code 字段,否则 工程根/src/<窗口名>.xt;没有就新建骨架并插到文件末尾 */
+async function openSignalStub(win: XtuiWindow, comp: XtuiComponent, signal: SignalDef): Promise<void> {
+  if (!workspace) {
+    showToast('先打开工程文件夹', 'err');
+    return;
+  }
+  const winCode = typeof win.code === 'string' ? win.code.trim() : '';
+  const rel = (winCode || `src/${win.name}.xt`).replace(/\\/g, '/');
+  const codePath = backend.joinPath(workspace, rel);
+  const fnName = `${win.name}.${comp.id}.${signal.name}`;
+  let text = '';
+  try {
+    text = (await backend.fsReadFile(codePath)).text;
+  } catch {
+    text = `// 窗口「${win.name}」的信号逻辑\n`;
+  }
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  const lines = text.split(/\r?\n/);
+  let lineIdx = lines.findIndex((l) => l.includes(`函 ${fnName}(`));
+  if (lineIdx < 0) {
+    const stub = `函 ${fnName}(${signal.param}) {${eol}    ${eol}}${eol}`;
+    text = text.length ? (text.endsWith('\n') ? text + eol + stub : text + eol + eol + stub) : stub;
+    const dir = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '';
+    if (dir) {
+      const dirPath = backend.joinPath(workspace, dir);
+      if (!(await backend.fsExists(dirPath))) await backend.fsCreateDir(dirPath);
+    }
+    await backend.fsWriteFile(codePath, text);
+    lineIdx = text.split(/\r?\n/).findIndex((l) => l.includes(`函 ${fnName}(`));
+  }
+  openEditorFile(codePath, { line: Math.max(1, lineIdx + 1), column: 1 });
+}
+
+const xtuiDesigner = new XtuiDesigner(L.designerHost, {
   getActive: () => {
     const p = tabs.getActivePath();
     const text = editor.getModel()?.getValue();
     return p && text !== undefined ? { path: p, text } : null;
   },
-  // 整文替换,单步可撤销:oldText 与编辑器现状不符(外部改过)时不写入,由面板重读
+  // 整文替换,单步可撤销:oldText 与编辑器现状不符(外部改过)时不写入,由设计器重读
   replaceAll: (oldText, newText) => {
     const model = editor.getModel();
     if (!model || model.getValue() !== oldText) return false;
     const last = model.getLineCount();
     editor.pushUndoStop();
-    editor.executeEdits('ui-designer', [
+    editor.executeEdits('xtui-designer', [
       { range: new monaco.Range(1, 1, last, model.getLineMaxColumn(last)), text: newText },
     ]);
     editor.pushUndoStop();
     return true;
   },
-  copy: (text) => copyText(text),
-  // 「初始化渲染窗口」:生成 UI.应用 入口后保存并运行(运行前 saveAll 已由 runActive 负责)
-  run: () => runActive(),
+  openSignal: (win, comp, signal) => { void openSignalStub(win, comp, signal); },
+  toast: (msg, kind) => showToast(msg, kind),
 });
-
-/** 设计器模式开关:整个编辑器区在 代码编辑器 ⇄ 界面设计器 间切换(小屏也够用) */
-let designerOn = false;
 
 function isMarkdownActive(): boolean {
   const p = tabs.getActivePath();
   return p !== null && isMarkdownPath(p);
 }
 
-/** 统一决定编辑器区显示:Markdown 阅读器 / 玄铁编辑器 / UI 设计器 三选一。 */
+function isXtuiActive(): boolean {
+  const p = tabs.getActivePath();
+  return p !== null && p.toLowerCase().endsWith('.xtui');
+}
+
+/** 统一决定编辑器区显示:Markdown 阅读器 / 玄铁编辑器 / .xtui 界面设计器 三选一。 */
 function syncEditorView(): void {
   const p = tabs.getActivePath();
   const md = p !== null && isMarkdownPath(p);
-  if (md && designerOn) {
-    designerOn = false;
-    designerPanel.close();
-  }
+  const xu = isXtuiActive();
   const showReader = md && mdReaderMode;
   L.btnMdToggle.classList.toggle('hidden', !md);
   L.btnMdToggle.classList.toggle('active', showReader);
-  L.btnDesignerToggle.classList.toggle('hidden', md);
-  L.btnDesignerToggle.classList.toggle('active', designerOn);
-  sbLang.textContent = md ? 'Markdown' : p !== null && isXtPath(p) ? '玄铁' : '纯文本';
+  sbLang.textContent = md ? 'Markdown' : xu ? '界面' : p !== null && isXtPath(p) ? '玄铁' : '纯文本';
   L.markdownHost.classList.toggle('hidden', !showReader);
-  L.monacoHost.classList.toggle('hidden', showReader || designerOn);
-  L.designerHost.classList.toggle('hidden', !designerOn || showReader);
+  L.monacoHost.classList.toggle('hidden', showReader || xu);
+  L.designerHost.classList.toggle('hidden', !xu);
   if (showReader && p !== null) {
     mdReader.show(p, tabs.getText(p) ?? '');
   } else {
     mdReader.hide();
   }
+  if (xu) xtuiDesigner.open();
+  else xtuiDesigner.close();
   const ico = L.btnMdToggle.querySelector('i');
   if (ico) ico.className = 'codicon ' + (showReader ? 'codicon-book' : 'codicon-code');
   syncRunButtonVisibility();
 }
 
-function setDesignerMode(on: boolean): void {
-  if (on && isMarkdownActive()) {
-    showToast('Markdown 文件请用阅读/源码切换,不支持 UI 设计器', 'err');
-    return;
-  }
-  designerOn = on;
-  if (on) designerPanel.open();
-  else designerPanel.close();
-  syncEditorView();
-}
-L.btnDesignerToggle.addEventListener('click', () => setDesignerMode(!designerOn));
 L.btnMdToggle.addEventListener('click', () => {
   if (!isMarkdownActive()) return;
   mdReaderMode = !mdReaderMode;
@@ -436,7 +459,7 @@ window.addEventListener('keydown', (ev) => {
 // 模型变更(设计器写回 / Ctrl+Z 撤销重做 / AI 改写 / Markdown 源码编辑)→ 同步视图与未保存计数
 editor.onDidChangeModelContent(() => {
   if (isMarkdownActive()) syncEditorView();
-  designerPanel.refreshIfOpen();
+  xtuiDesigner.refreshIfOpen();
   syncUnsaved();
 });
 
@@ -3513,8 +3536,6 @@ function bindUi(): void {
           { act: 'view-bottom', label: '切换终端面板', shortcut: 'Ctrl+`' },
           { act: 'view-sidebar', label: '切换文件树侧栏' },
           { act: 'view-ai', label: '切换智器对话' },
-          { act: 'sep', label: '' },
-          { act: 'ui-designer', label: 'UI 设计器(代码 ⇄ 界面)' },
         ],
       },
       {
@@ -3592,8 +3613,6 @@ function bindUi(): void {
         setSidebarVisible(!sidebarVisible);
       } else if (act === 'view-ai') {
         setAiDock(!aiDockOpen);
-      } else if (act === 'ui-designer') {
-        setDesignerMode(!designerOn);
       } else if (act === 'build-file') {
         void buildCurrent();
       } else if (act === 'build-project') {
@@ -3682,9 +3701,9 @@ function bindUi(): void {
   });
 
   window.addEventListener('keydown', (e) => {
-    // 设计器模式下 Monaco 不可见,撤销/重做转发到编辑器(设计器每次落点都是一步可撤销编辑)
+    // .xtui 设计器模式下 Monaco 不可见,撤销/重做转发到编辑器(设计器每次落点都是一步可撤销编辑)
     if (
-      designerOn &&
+      isXtuiActive() &&
       (e.ctrlKey || e.metaKey) &&
       !e.altKey &&
       (e.code === 'KeyZ' || e.code === 'KeyY') &&
@@ -3693,7 +3712,7 @@ function bindUi(): void {
     ) {
       e.preventDefault();
       const redo = e.code === 'KeyY' || e.shiftKey;
-      editor.trigger('ui-designer', redo ? 'redo' : 'undo', null);
+      editor.trigger('xtui-designer', redo ? 'redo' : 'undo', null);
       return;
     }
     if (e.ctrlKey && !e.shiftKey && !e.altKey && e.code === 'KeyS') {

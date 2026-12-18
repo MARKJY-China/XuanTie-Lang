@@ -9,6 +9,7 @@ import { pathToUri, uriToPath } from '../uri';
 import * as backend from '../backend';
 import { dirname } from '../util';
 import { METHOD_DOCS } from '../docs/api-docs.generated';
+import { mergeAllowAnnotation } from './warning-ignore';
 import type { CompletionItemDto, DiagnosticDto, HoverDto, LocationDto, SymbolInfoDto } from '../types';
 
 export interface FeatureHooks {
@@ -88,6 +89,82 @@ function methodHoverMarkdown(name: string): string | null {
   }
   if (blocks.length === 0) return null;
   return blocks.join('\n\n---\n\n') + '\n\n_按住 Ctrl 点击方法名打开 API 文档书_';
+}
+
+
+// ---- 诊断悬浮:警告的「忽略警告 / 忽略并应用于整个项目」(替代 Monaco 快速修复) ----
+const IGNORE_WARNING_LINE_CMD = 'xuantie.ignoreWarningLine';
+const IGNORE_WARNING_PROJECT_CMD = 'xuantie.ignoreWarningProject';
+
+function commandLink(label: string, command: string, args: unknown[]): string {
+  return `[${label}](command:${command}?${encodeURIComponent(JSON.stringify(args))})`;
+}
+
+/** 光标处命中的第一条带 [Wxxx] 的警告标记;用于悬浮里的忽略操作。 */
+function warningAtPosition(
+  model: monaco.editor.ITextModel,
+  position: monaco.Position,
+): {
+  code: string;
+  startLineNumber: number;
+  startColumn: number;
+  endLineNumber: number;
+  endColumn: number;
+} | null {
+  const markers = monaco.editor.getModelMarkers({ resource: model.uri });
+  for (const m of markers) {
+    if (m.severity !== monaco.MarkerSeverity.Warning) continue;
+    const hit = /\[(W\d{3})\]/.exec(m.message);
+    if (!hit) continue;
+    if (position.lineNumber < m.startLineNumber || position.lineNumber > m.endLineNumber) continue;
+    if (position.lineNumber === m.startLineNumber && position.column < m.startColumn) continue;
+    if (position.lineNumber === m.endLineNumber && position.column > m.endColumn) continue;
+    return {
+      code: hit[1],
+      startLineNumber: m.startLineNumber,
+      startColumn: m.startColumn,
+      endLineNumber: m.endLineNumber,
+      endColumn: m.endColumn,
+    };
+  }
+  return null;
+}
+
+function applyIgnoreWarningEdit(model: monaco.editor.ITextModel, lineNumber: number, code: string): void {
+  if (!Number.isFinite(lineNumber) || lineNumber < 1 || lineNumber > model.getLineCount()) return;
+  const prevNo = lineNumber - 1;
+  const prevText = prevNo >= 1 ? model.getLineContent(prevNo) : '';
+  const merged = mergeAllowAnnotation(prevText, code);
+  if (merged !== null) {
+    if (merged === prevText) return;
+    const edit = {
+      range: new monaco.Range(prevNo, 1, prevNo, prevText.length + 1),
+      text: merged,
+    };
+    const editor = monaco.editor.getEditors().find((ed) => ed.getModel() === model);
+    if (editor) {
+      editor.pushUndoStop();
+      editor.executeEdits('ignore-warning', [edit]);
+      editor.pushUndoStop();
+    } else {
+      model.applyEdits([edit]);
+    }
+    return;
+  }
+  const lineText = model.getLineContent(lineNumber);
+  const indent = /^\s*/.exec(lineText)?.[0] ?? '';
+  const edit = {
+    range: new monaco.Range(lineNumber, 1, lineNumber, 1),
+    text: `${indent}@允许(${code})\n`,
+  };
+  const editor = monaco.editor.getEditors().find((ed) => ed.getModel() === model);
+  if (editor) {
+    editor.pushUndoStop();
+    editor.executeEdits('ignore-warning', [edit]);
+    editor.pushUndoStop();
+  } else {
+    model.applyEdits([edit]);
+  }
 }
 
 // ---- 引 "路径" 文件补全 ----
@@ -284,75 +361,71 @@ export function attachLspFeatures(
         }
         const hover = result as HoverDto | null;
         if (!hover || !hover.contents || !hover.contents.value) return null;
-        return { range: undefined, contents: [{ value: hover.contents.value }] };
+        // Monaco 0.52 的 hover 提供者结果必须带 range(否则 getHover.isValid 会丢弃);
+        // 之前这里返回 range: undefined,LSP 悬停实际会被过滤掉。用光标词范围兜底。
+        const word = model.getWordAtPosition(position);
+        const range = word
+          ? new monaco.Range(position.lineNumber, word.startColumn, position.lineNumber, word.endColumn)
+          : new monaco.Range(position.lineNumber, position.column, position.lineNumber, position.column + 1);
+        return { range, contents: [{ value: hover.contents.value }] };
       },
     }),
   );
 
-  // 警告悬停里的快速修复:忽略(行级 @允许) / 忽略并应用于整项目(玄铁.配置.toml)
-  const IGNORE_WARNING_PROJECT_CMD = 'xuantie.ignoreWarningProject';
+  // 警告悬浮:去掉 Monaco 快速修复入口,直接在悬浮内容里提供两个操作。
+  // - 忽略警告:在当前语句前写入/合并 @允许(Wxxx)
+  // - 忽略并应用于整个项目:写入/合并 玄铁.配置.toml 的 忽略警告
+  // 命令链接由 Monaco 的 CommandOpener 执行,args 经 JSON+URL 编码。
   disposables.push(
-    monaco.editor.registerCommand(IGNORE_WARNING_PROJECT_CMD, (_accessor: unknown, code: unknown) => {
-      if (typeof code === 'string' && code) hooks.ignoreWarningProject?.(code);
-    }),
-  );
-  disposables.push(
-    monaco.languages.registerCodeActionProvider(
-      XT_LANGUAGE_ID,
-      {
-        provideCodeActions(model, _range, context) {
-          const actions: monaco.languages.CodeAction[] = [];
-          const seen = new Set<string>();
-          for (const marker of context.markers) {
-            if (marker.severity !== monaco.MarkerSeverity.Warning) continue;
-            const m = /\[([A-Z]\d{3})\]/.exec(marker.message);
-            if (!m) continue;
-            const code = m[1];
-            const key = `${code}|${marker.startLineNumber}`;
-            if (seen.has(key)) continue;
-            seen.add(key);
-
-            const lineText = model.getLineContent(marker.startLineNumber);
-            const indent = /^\s*/.exec(lineText)?.[0] ?? '';
-            const prev = marker.startLineNumber > 1 ? model.getLineContent(marker.startLineNumber - 1) : '';
-            const allowedArg = /@允许\(([^)]*)\)/.exec(prev)?.[1] ?? '';
-            const alreadyAllowed = allowedArg.split(',').map((s) => s.trim()).includes(code);
-            if (!alreadyAllowed) {
-              actions.push({
-                title: '忽略',
-                kind: 'quickfix',
-                diagnostics: [marker],
-                isPreferred: true,
-                edit: {
-                  edits: [
-                    {
-                      resource: model.uri,
-                      versionId: model.getVersionId(),
-                      textEdit: {
-                        range: new monaco.Range(marker.startLineNumber, 1, marker.startLineNumber, 1),
-                        text: `${indent}@允许(${code})\n`,
-                      },
-                    },
-                  ],
-                },
-              });
-            }
-            actions.push({
-              title: '忽略并应用于整项目',
-              kind: 'quickfix',
-              diagnostics: [marker],
-              command: {
-                id: IGNORE_WARNING_PROJECT_CMD,
-                title: '忽略并应用于整项目',
-                arguments: [code],
-              },
-            });
-          }
-          return { actions, dispose: () => undefined };
-        },
+    monaco.editor.registerCommand(
+      IGNORE_WARNING_PROJECT_CMD,
+      (_accessor: unknown, code: unknown) => {
+        if (typeof code === 'string' && code) hooks.ignoreWarningProject?.(code);
       },
-      { providedCodeActionKinds: ['quickfix'] },
     ),
+  );
+  disposables.push(
+    monaco.editor.registerCommand(
+      IGNORE_WARNING_LINE_CMD,
+      (_accessor: unknown, uriStr: unknown, lineNo: unknown, code: unknown) => {
+        if (typeof uriStr !== 'string' || typeof code !== 'string' || !code) return;
+        const lineNumber = typeof lineNo === 'number' ? lineNo : Number(lineNo);
+        const model = monaco.editor.getModel(monaco.Uri.parse(uriStr));
+        if (!model) return;
+        applyIgnoreWarningEdit(model, lineNumber, code);
+      },
+    ),
+  );
+  disposables.push(
+    monaco.languages.registerHoverProvider(XT_LANGUAGE_ID, {
+      provideHover(model, position) {
+        const warning = warningAtPosition(model, position);
+        if (!warning) return null;
+        const uri = model.uri.toString();
+        const ignoreLine = commandLink('忽略警告', IGNORE_WARNING_LINE_CMD, [
+          uri,
+          warning.startLineNumber,
+          warning.code,
+        ]);
+        const ignoreProject = commandLink('忽略并应用于整个项目', IGNORE_WARNING_PROJECT_CMD, [
+          warning.code,
+        ]);
+        return {
+          range: new monaco.Range(
+            warning.startLineNumber,
+            warning.startColumn,
+            warning.endLineNumber,
+            warning.endColumn,
+          ),
+          contents: [
+            {
+              value: `处理警告：${ignoreLine} ｜ ${ignoreProject}`,
+              isTrusted: true,
+            },
+          ],
+        };
+      },
+    }),
   );
 
   // 内置方法悬停:与 LSP hover 并行;LSP 不提供成员文档时这里兜住。
