@@ -4,7 +4,7 @@
 
 - **每次改动铸造厂都必须更新「关于」页面显示的版本号**;开发版遵循 `v<主>.<次>.<修订>-dev.<N>`。
   用户未明确指定新版本号时**只递增 dev 后缀**(如 `v1.0.0-dev.1` → `v1.0.0-dev.2`),不得改主/次/修订号。
-  当前基线:`v1.0.0-dev.1`(2026-12-18 由 v0.9.0 提升;未发布的 v0.10.0 并入本版本)。
+  当前基线:`v1.0.0-dev.2`(2026-12-18 由 v0.9.0 提升;未发布的 v0.10.0 并入 v1.0.0-dev.1;此后每次改动递增 dev 后缀)。
   版本落点:`ide/package.json`、`ide/package-lock.json`、`ide/src-tauri/tauri.conf.json`、`ide/src-tauri/Cargo.toml`、
   `ide/src-tauri/Cargo.lock`(xuantie-foundry)、`ide/README.md`、`src/ui/layout.ts` 欢迎页 fallback、
   `ide/versionLog.md`;关于弹窗读 `getVersion()`,以实际显示为准;改完必须 `ide\build.cmd` 出 Release。

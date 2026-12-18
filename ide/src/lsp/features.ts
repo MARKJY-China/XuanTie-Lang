@@ -10,6 +10,7 @@ import * as backend from '../backend';
 import { dirname } from '../util';
 import { METHOD_DOCS } from '../docs/api-docs.generated';
 import { mergeAllowAnnotation } from './warning-ignore';
+import { formatHoverContent } from './hover-format';
 import type { CompletionItemDto, DiagnosticDto, HoverDto, LocationDto, SymbolInfoDto } from '../types';
 
 export interface FeatureHooks {
@@ -367,7 +368,9 @@ export function attachLspFeatures(
         const range = word
           ? new monaco.Range(position.lineNumber, word.startColumn, position.lineNumber, word.endColumn)
           : new monaco.Range(position.lineNumber, position.column, position.lineNumber, position.column + 1);
-        return { range, contents: [{ value: hover.contents.value }] };
+        // 自动识别悬浮内容格式:源码注释块 → Markdown 结构;已有 MD 原样;纯文本安全保留换行。
+        const formatted = formatHoverContent(hover.contents.value, hover.contents.kind);
+        return { range, contents: [{ value: formatted.value }] };
       },
     }),
   );
@@ -436,7 +439,7 @@ export function attachLspFeatures(
         if (!hit) return null;
         const body = methodHoverMarkdown(hit.name);
         if (!body) return null;
-        return { range: hit.range, contents: [{ value: body }] };
+        return { range: hit.range, contents: [{ value: formatHoverContent(body).value }] };
       },
     }),
   );
