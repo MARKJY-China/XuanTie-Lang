@@ -392,6 +392,8 @@ XTValue xt_sys_arg_count(XTValue unused);
 XTValue xt_sys_arg_at(XTValue index_val);
 XTValue xt_sys_arg_value(XTValue key_val);
 XTValue xt_sys_arg_has(XTValue key_val);
+/// 系统.步进调度() → 空:非阻塞单步泵(UI/NUI 帧循环等主线程自有循环驱动 fiber)
+XTValue xt_sys_step(XTValue unused);
 
 /// 打印各种类型的值到标准输出
 void xt_print_int(int64_t val);
@@ -663,6 +665,10 @@ XTValue xt_input(XTValue prompt_val);
 XTValue xt_get_temp_path();
 /// 当前工作目录绝对路径(UTF-8;语义同 pwd;取不到返空串)
 XTValue xt_cwd();
+/// 程序自身可执行文件绝对路径(取不到返空串)
+XTValue xt_self_path();
+/// 读环境变量(未设置返空串)
+XTValue xt_env_get(XTValue name_val);
 
 // --- JSON 支持 ---
 

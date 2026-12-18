@@ -1,0 +1,18 @@
+compile_ok=True
+exit=0
+--- 234_系统内建路径环境 开始 ---
+PASS 程序路径非空
+PASS 程序路径存在
+PASS 当前目录非空
+PASS 临时目录非空
+PASS PATH非空
+PASS 未设置环境变量返空
+PASS 码点转字-中
+PASS 码点转字-非法替字符
+PASS 参数个数>=1
+PASS 取参数0非空
+PASS 取参数越界返空
+PASS 取参数值缺省返空
+PASS 有参数?不存在的名
+PASS 步进调度可调用
+系统内建全绿

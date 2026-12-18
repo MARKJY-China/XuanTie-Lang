@@ -115,7 +115,6 @@
 外 函 XT_SaveScreenshot(path: 字): 整
 外 函 XT_BeginScissor(x: 整, y: 整, w: 整, h: 整): 空
 外 函 XT_EndScissor(): 空
-外 函 xt_string_from_codepoint(cp: 整): 字
 外 函 XT_GetClipboard(): 字
 外 函 XT_SetClipboard(text: 字): 空
 外 函 XT_SetIMEPos(x: 整, y: 整): 空
@@ -773,7 +772,7 @@
 // 参数 码点: 整 — Unicode 码点（如 0x4E2D 为“中”）
 // 返回: 字符串 — 单字符 UTF-8 串；负数或大于 0x10FFFF 时返回 U+FFFD 替换字符
 公 函 字自码点(码点) {
-    返 xt_string_from_codepoint(码点)
+    返 系统.码点转字(码点)
 }
 
 // 读取系统剪贴板中的文本（输入框 Ctrl+V 用）。

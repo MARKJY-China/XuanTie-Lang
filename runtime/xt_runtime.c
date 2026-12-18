@@ -674,6 +674,13 @@ XTValue xt_sys_arg_has(XTValue key_val) {
     return hit ? XT_TRUE : XT_FALSE;
 }
 
+// 系统.步进调度() → 空:非阻塞单步泵(UI/NUI 帧循环等主线程自有循环驱动 fiber)
+XTValue xt_sys_step(XTValue unused) {
+    (void)unused;
+    xt_scheduler_step();
+    return XT_NULL;
+}
+
 
 /**
  * @brief 获取当前工作目录(CWD)的绝对路径 (供玄铁代码调用)
@@ -950,12 +957,12 @@ XTValue xt_string_from_codepoint(XTValue cp_val) {
     int64_t cp = XT_TO_INT(cp_val);
     char buf[5];
     int n = 0;
-    if (cp < 0) cp = 0xFFFD;   // 非法负值 → 替换字符
+    // 非法范围(负值/超过 U+10FFFF)统一替换为 U+FFFD,再按 3 字节编码
+    if (cp < 0 || cp > 0x10FFFF) cp = 0xFFFD;
     if (cp < 0x80) { buf[n++] = (char)cp; }
     else if (cp < 0x800) { buf[n++] = (char)(0xC0 | (cp >> 6)); buf[n++] = (char)(0x80 | (cp & 0x3F)); }
     else if (cp < 0x10000) { buf[n++] = (char)(0xE0 | (cp >> 12)); buf[n++] = (char)(0x80 | ((cp >> 6) & 0x3F)); buf[n++] = (char)(0x80 | (cp & 0x3F)); }
     else {
-        if (cp > 0x10FFFF) cp = 0xFFFD;
         buf[n++] = (char)(0xF0 | (cp >> 18)); buf[n++] = (char)(0x80 | ((cp >> 12) & 0x3F));
         buf[n++] = (char)(0x80 | ((cp >> 6) & 0x3F)); buf[n++] = (char)(0x80 | (cp & 0x3F));
     }
