@@ -15,7 +15,8 @@
 # hotfix 短分支不触发 dev 构建(dev 只认 develop)。
 #
 # 发布门禁:
-#   - 仅改动 `docs/`、`GUIDE/`、`ide/` 或任意 `.md` 时不重发 dev Release(语言包未变化);
+#   - 仅编译器/运行时路径改动才重发 dev Release(IDE/lib/LSP/site/bench/工具链周边等改动不触发);
+#     范围定义唯一真源 = tools/dev-scope.mjs;
 #     判断基线 = 上一次 dev 滚动 tag 的提交;无旧 dev tag/手动 dispatch 时正常发布。
 #
 # 保留策略:
@@ -56,8 +57,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
       - id: gate
-        name: 对比上一版 dev tag,仅 docs/IDE 改动则跳过
+        name: 对比上一版 dev tag,仅编译器/运行时改动才重发
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -86,11 +90,15 @@ jobs:
           echo "===== 相对上一版 dev($BASE)的改动 ====="
           echo "$CHANGED"
           echo "=========================================="
-          # 任何非 docs/、非 ide/、非 Markdown 的路径 = 语言/工具链/构建变化,必须发布
-          if echo "$CHANGED" | grep -Evq '^(docs/|GUIDE/|ide/)|\.md$'; then
+          # 仅编译器/运行时路径改动才重发 dev;范围与 dev-release-notes 共用 tools/dev-scope.mjs。
+          # 非编译器/运行时(IDE/lib/LSP/site/bench/工具链周边等)即使改了也不发 dev 包。
+          CHANGED_FILE="${RUNNER_TEMP}/dev-changed.txt"
+          printf '%s\n' "$CHANGED" > "$CHANGED_FILE"
+          if node tools/dev-scope.mjs --check-file "$CHANGED_FILE"; then
+            echo "命中编译器/运行时改动:重发 dev Release"
             echo "publish=true" >> "$GITHUB_OUTPUT"
           else
-            echo "仅 docs/IDE/Markdown 改动:不重发 dev Release"
+            echo "仅非编译器/运行时改动(IDE/lib/LSP/site/bench/工具链周边等):不重发 dev Release"
             echo "publish=false" >> "$GITHUB_OUTPUT"
           fi
 

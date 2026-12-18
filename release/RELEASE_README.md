@@ -8,7 +8,7 @@
 
 | 分支 | 通道 | 触发 | tag | GitHub Release | 清单（唯一真源） | 工作流 |
 |---|---|---|---|---|---|---|
-| `develop` | dev | push `develop`（纯文档/图片改动不触发）或手动 dispatch | 滚动 tag `dev`（prerelease，每次构建删除重建） | prerelease，**不改变** `/releases/latest` | `latest-dev.json` | `.github/workflows/dev.yml` |
+| `develop` | dev | push `develop`（仅编译器/运行时改动触发；纯文档/IDE/lib/LSP/site/bench 等不触发）或手动 dispatch | 滚动 tag `dev`（prerelease，每次构建删除重建） | prerelease，**不改变** `/releases/latest` | `latest-dev.json` | `.github/workflows/dev.yml` |
 | `master` | rc | 打 tag 推送 | 正常短版本，例 `v1.0-rc.5` | 普通 Release（预发布阶段可更新 Latest） | 预发布阶段 `latest.json`；v1.0.0 起 `latest-rc.json` | `.github/workflows/release.yml` |
 | `stable` | stable | 打 tag 推送 | `v1.0.0` / `v1.0.1` | Latest | `latest.json`（`channel=stable`，stable/hotfix 独占） | `.github/workflows/release.yml` |
 | `hotfix` | stable / hotfix | P0 热修：从 `stable` 切出的短分支，修完回合 `stable` 并同步 `master`；合回后打 tag | `v1.0.x` | Latest | `latest.json`（`channel=stable`，stable/hotfix 独占） | `.github/workflows/release.yml` |
@@ -52,13 +52,15 @@ v<下一个待发布版本>-dev.<N>
    - `linux_x86_64`（ubuntu-latest）
    - `darwin_arm64`（macos-15）
    每平台：GSC → 自举链 + DDC 门禁 → tiepm / xt_lsp → `make_pkg.sh` → `xuantie_<dev版本>_<平台>.tar.gz`；
-3. `publish`：指纹校验（提交/版本）→ 生成 `latest-dev.json`（先本地生成供 Release 附件）→ **对比当前 GitHub Latest Release 生成变更摘要（新增/修复/性能/其他，`tools/dev-release-notes.mjs`）** → 删除旧 `dev` release+tag → 重建 **prerelease** `dev`（正文必须包含该对比段）→ 校验 `/releases/latest` 未被 dev 影响 → 上传 ROS 并刷新 `latest-dev.json` → 尽力校验 `latest.json` 未被覆盖。
+3. `publish`：指纹校验（提交/版本）→ 生成 `latest-dev.json`（先本地生成供 Release 附件）→ **对比当前 GitHub Latest Release 生成变更摘要（新增/修复/性能仅列编译器/运行时；其余归入末尾小字「其他改动」，`tools/dev-release-notes.mjs`）** → 删除旧 `dev` release+tag → 重建 **prerelease** `dev`（正文必须包含该对比段）→ 校验 `/releases/latest` 未被 dev 影响 → 上传 ROS 并刷新 `latest-dev.json` → 尽力校验 `latest.json` 未被覆盖。
 
 dev 通道**不产安装器、不签名/不公证、不发 arm64 与铸造厂 IDE**（这些只走 `release.yml`）；产物格式为 tar.gz。
 
-> **dev 发布门禁**：workflow 对比上一次滚动 tag `dev`，若改动仅落在 `docs/`、`GUIDE/`、`ide/` 或 Markdown，则不重发 dev Release（保留旧版）；手动 `workflow_dispatch` 强制发布。
+> dev Release 的 Assets 只有各平台语言包 tar.gz、MANIFEST 与 `latest-dev.json`，**不含铸造厂 IDE 二进制/安装器**；IDE、lib、LSP、site、bench 等非编译器/运行时改动只作为末尾小字「其他改动」记录，不代表本次 dev 包包含对应更新。
 
-> **dev Release 正文规则**：除版本/提交/通道说明外，必须包含自动生成的「对比 Latest」段；仅写构建元数据不合规。
+> **dev 发布门禁**：workflow 对比上一次滚动 tag `dev`，仅当改动命中编译器/运行时路径才重发 dev Release；范围定义唯一真源为 `tools/dev-scope.mjs`（编译器：`xuantie_compiler/`、`main.go`、`compiler/`、`evaluator/`、`stdlib/`、`lexer/`、`parser/`、`ast/`、`object/`、`token/`、`go.mod`、`go.sum`；运行时：`runtime/`）。IDE、lib、LSP、site、bench、工具链周边等改动不触发；手动 `workflow_dispatch` 仍强制发布。
+
+> **dev Release 正文规则**：除版本/提交/通道说明外，必须包含自动生成的「对比 Latest」段；仅写构建元数据不合规。其中「新增 / 修复 / 性能」只收录编译器/运行时改动；IDE、lib、LSP、site、bench、工具链周边以及未归入前三类的提交，统一放入末尾小字「其他改动」。
 
 ### `release.yml`（push tag `v*`）
 

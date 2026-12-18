@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 // dev Release 变更摘要:对比「当前 GitHub Latest Release」与本次 dev 构建提交。
 // 输入 git 历史(workflow 需 fetch-depth: 0),输出一段 Markdown 追加到 Release 正文。
+// 口径:「新增/修复/性能」只收编译器/运行时提交(范围见 tools/dev-scope.mjs);
+// 其余提交(IDE/lib/LSP/site/bench/工具链周边、chore/docs/test/refactor/revert 等)
+// 统一放末尾小字「其他改动」。
 //
 // 用法:
 //   node tools/dev-release-notes.mjs --latest v1.0-rc.5 --head <sha> \
@@ -8,6 +11,7 @@
 // 没有 --latest/Release 时输出“首次 dev 构建,无 Latest 基线”的说明,不报错。
 import { execFileSync, spawnSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
+import { isCompilerRuntimePath } from './dev-scope.mjs';
 
 function arg(name, fallback = '') {
   const eq = process.argv.find((x) => x.startsWith(`--${name}=`));
@@ -40,14 +44,42 @@ function commitLink(sha) {
   return repo ? `[${label}](https://github.com/${repo}/commit/${sha})` : label;
 }
 
-function classify(title) {
+function commitLinkHtml(sha) {
+  const label = short(sha);
+  return repo ? `<a href="https://github.com/${repo}/commit/${sha}">${label}</a>` : label;
+}
+
+function htmlEscape(s) {
+  return String(s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function commitFiles(sha) {
+  try {
+    return git(['show', '--pretty=format:', '--name-only', '--no-renames', sha])
+      .split(/\r?\n/)
+      .map((x) => x.trim())
+      .filter(Boolean);
+  } catch (e) {
+    console.error(`[dev-release-notes] 读取 ${short(sha)} 文件列表失败: ${String(e.stderr || e.message || e)}`);
+    return [];
+  }
+}
+
+// 只有编译器/运行时提交才能进入 新增/修复/性能;
+// 其余(IDE/lib/LSP/site/bench/工具链周边,以及 chore/docs/test/refactor/revert 等)
+// 统一归末尾小字「其他改动」。
+function classify(title, scope) {
+  if (scope !== 'compiler') return { group: '其他改动', title };
   const m = /^([a-zA-Z]+)(?:\([^)]*\))?!?:\s*(.*)$/.exec(title);
   if (!m) return { group: '其他改动', title };
   const kind = m[1].toLowerCase();
   if (kind === 'feat') return { group: '新增', title };
   if (kind === 'fix') return { group: '修复', title };
   if (kind === 'perf') return { group: '性能', title };
-  if (kind === 'revert') return { group: '回滚', title };
   return { group: '其他改动', title };
 }
 
@@ -94,8 +126,13 @@ if (baseSha) {
 }
 // 兜底再过滤掉合并/机器人发布噪声
 commits = commits.filter((c) => c.title && !/^Merge\s/i.test(c.title) && !/^chore\(release\):/i.test(c.title));
+for (const c of commits) {
+  const files = commitFiles(c.sha);
+  c.scope = files.some(isCompilerRuntimePath) ? 'compiler' : 'other';
+}
 
 append('### 对比 Latest', '');
+append('> 新增/修复/性能仅收录编译器/运行时改动；IDE、lib、LSP、site、bench、工具链周边等统一归入末尾小字「其他改动」。', '');
 if (baseNote) {
   append(`- **对比基线**:${baseNote}`);
 } else {
@@ -112,17 +149,24 @@ if (commits.length === 0) {
 } else {
   const groups = new Map();
   for (const c of commits) {
-    const { group } = classify(c.title);
+    const { group } = classify(c.title, c.scope);
     if (!groups.has(group)) groups.set(group, []);
     groups.get(group).push(c);
   }
-  const order = ['新增', '修复', '性能', '回滚', '其他改动'];
-  for (const g of order) {
+  for (const g of ['新增', '修复', '性能']) {
     const items = groups.get(g);
     if (!items || items.length === 0) continue;
     append(`#### ${g}`, '');
     for (const c of items) append(`- ${commitLink(c.sha)} ${c.title}`);
     append('');
+  }
+  const others = groups.get('其他改动');
+  if (others && others.length > 0) {
+    append(`<sub><strong>其他改动（${others.length} 项）</strong></sub>`, '');
+    append('<sub>非编译器/运行时（IDE、lib、LSP、site、bench、工具链周边等），以及未归入新增/修复/性能的提交。</sub>', '');
+    append('<sub>');
+    for (const c of others) append(`· ${commitLinkHtml(c.sha)} ${htmlEscape(c.title)}<br>`);
+    append('</sub>', '');
   }
 }
 
