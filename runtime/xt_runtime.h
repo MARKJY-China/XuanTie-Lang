@@ -141,6 +141,16 @@ void xt_dict_set_weak(XTValue dict_val, XTValue key, XTValue value);
 /// 注册字典弱引用槽位：当 obj 被释放时 dict[key] 将被置为 XT_NULL
 void xt_dict_weak_init(XTValue dict_val, XTValue key, XTValue obj_val);
 
+// --- 信号处理函(名字带点的顶层函数)与属性赋值约定 ---
+/// 把函数对象 fn 以名字 name_val(字符串) 登记到全局信号表(接管 fn 的引用;同名再登记则替换旧项)。
+/// 编译器在 main 入口为每个带点顶层函数调用一次。整数形参按 外 函 的通例都是装箱值。
+void xt_signal_register(XTValue name_val, XTValue fn);
+/// 按名字取信号处理函:返回函数对象的持有引用(调用方按语言 ARC 约定负责释放);未登记返回 空。
+XTValue xt_signal_lookup(XTValue name_val);
+/// 属性赋值约定:obj 含名为「置<key>」的方法(函数对象)时调用 该方法(obj, value) 并返回 1,
+/// 否则返回 0(调用方按普通字段赋值)。三个实参均只借用,引用计数不变。
+int64_t xt_prop_set(XTValue obj, XTValue key, XTValue value);
+
 /**
  * @brief 函数对象结构
  */

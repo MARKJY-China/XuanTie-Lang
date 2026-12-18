@@ -386,7 +386,7 @@ function renderBuiltinModule(title, doc, items) {
   return out.join('\n')
 }
 
-const aliasOf = (n) => ({ 渲染: 'R', UI: 'UI', HTTP: 'HTTP', SQLite: 'DB', 数组: '数组', 文本: 'T', 路径: 'P', 结构: 'S' }[n] || 'X')
+const aliasOf = (n) => ({ 渲染: 'R', UI: 'UI', HTTP: 'HTTP', SQLite: 'DB', 数组: '数组', 文本: 'T', 路径: 'P', 结构: 'S', NUI: 'NUI' }[n] || 'X')
 
 const libRoot = join(ROOT, 'lib')
 const libs = readdirSync(libRoot)

@@ -4243,6 +4243,82 @@ XTValue xt_closure_call1(XTValue fn_val, XTValue arg) {
     return ((cb_plain)f->func_ptr)(arg);
 }
 
+// ============================================================
+// 信号处理函登记表(名字带点的顶层函数,如 函 主窗口.按钮1.被单击())
+// 编译器在 main 入口、用户顶层代码之前逐个登记;界面库在事件发生时按名字取回并调用。
+// ============================================================
+// 表本身是普通字典:键 = 信号名字符串,值 = 函数对象。登记接管调用方对函数对象的引用;
+// 查询返回持有引用(调用方按语言 ARC 约定负责释放;未登记返回 空)。
+// 注:不能返回借用引用——玄铁局部变量出作用域会 release 槽位值,借用返回会被误释放,
+// 导致登记表里的函数对象悬垂(实测信号第二次派发即堆损坏)。
+static XTValue g_signal_table = 0;
+
+void xt_signal_register(XTValue name_val, XTValue fn) {
+    const char* name = NULL;
+    if (xt_is_real_ptr(name_val) && ((XTObject*)name_val)->type_id == XT_TYPE_STRING) {
+        name = ((XTString*)name_val)->data;
+    }
+    if (!name || !name[0]) {
+        xt_release(fn);   // 无名信号无法被取回:不吞引用
+        return;
+    }
+    if (!xt_is_real_ptr(g_signal_table)) {
+        g_signal_table = xt_dict_new(16);
+        if (!xt_is_real_ptr(g_signal_table)) {
+            xt_release(fn);
+            return;
+        }
+    }
+    XTValue key = (XTValue)xt_string_new(name);
+    xt_dict_set(g_signal_table, key, fn);   // 字典持有函数对象;同名再登记则释放旧的那个
+    xt_release(key);
+    xt_release(fn);                          // 接管调用方的引用
+}
+
+XTValue xt_signal_lookup(XTValue name_val) {
+    if (!xt_is_real_ptr(g_signal_table) || !xt_is_real_ptr(name_val)) return XT_NULL;
+    if (((XTObject*)name_val)->type_id != XT_TYPE_STRING) return XT_NULL;
+    XTValue fn = xt_dict_get(g_signal_table, name_val);
+    if (xt_is_real_ptr(fn)) xt_retain(fn);   // 表持有 1 份;返回给调用方的是新持有的一份
+    return fn;
+}
+
+// 属性赋值约定(只在信号处理函内由编译器启用):obj 是字典/实例且含名为「置<key>」的方法
+// (函数对象)时,调用 该方法(obj, value) 并返回 1;否则返回 0,由编译器按普通字段赋值处理。
+// 三个实参都只借用,本函数不改变它们的引用计数;方法返回值若为对象,在此归还。
+int64_t xt_prop_set(XTValue obj, XTValue key, XTValue value) {
+    if (!xt_is_real_ptr(obj) || !xt_is_real_ptr(key)) return 0;
+    uint32_t t = ((XTObject*)obj)->type_id;
+    if (t != XT_TYPE_DICT && t != XT_TYPE_INSTANCE) return 0;
+    if (((XTObject*)key)->type_id != XT_TYPE_STRING) return 0;
+    XTString* k = (XTString*)key;
+    if (!k->data) return 0;
+    size_t n = k->length;
+    char* name = (char*)malloc(n + 4);   // "置" 的 UTF-8 编码占 3 字节,再加结尾 NUL
+    if (!name) return 0;
+    memcpy(name, "\xE7\xBD\xAE", 3);
+    memcpy(name + 3, k->data, n);
+    name[n + 3] = 0;
+    XTValue setter_key = (XTValue)xt_string_new(name);
+    free(name);
+    if (!xt_is_real_ptr(setter_key)) return 0;
+    XTValue setter = xt_dict_get(obj, setter_key);
+    xt_release(setter_key);
+    if (!xt_is_real_ptr(setter) || ((XTObject*)setter)->type_id != XT_TYPE_FUNCTION) return 0;
+    XTFunction* f = (XTFunction*)setter;
+    if (!f->func_ptr) return 0;
+    XTValue r;
+    if (f->env) {
+        typedef XTValue (*cb_env)(XTValue, XTValue, XTValue);
+        r = ((cb_env)f->func_ptr)((XTValue)f->env, obj, value);
+    } else {
+        typedef XTValue (*cb_plain)(XTValue, XTValue);
+        r = ((cb_plain)f->func_ptr)(obj, value);
+    }
+    xt_release(r);   // 返回值归被调方法的调用方(即这里)所有
+    return 1;
+}
+
 XTValue xt_listen(XTValue port_val, XTValue callback_val, XTValue addr_val) {
     int64_t port = xt_to_int(port_val);
     if (!xt_is_real_ptr(callback_val)) {
