@@ -1,6 +1,6 @@
 [package]
 name = "xuantie-foundry"
-version = "1.0.0-dev.2"
+version = "1.0.0-dev.3"
 description = "玄铁铸造厂 — XuanTieLang IDE"
 edition = "2021"
 

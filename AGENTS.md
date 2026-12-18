@@ -220,8 +220,8 @@ GSC(Go 种子编译器)可执行文件永远命名为 `xt_gsc.exe`;XTC(玄铁自
 ## 铸造厂（IDE）版本号规则（永久规则，2026-12-18 用户立）
 
 - **每一次改动铸造厂（`ide/`）都必须同步更新「关于」页面显示的版本号**；开发版格式为 `v<主>.<次>.<修订>-dev.<N>`。
-- 若用户没有明确指定新版本号，**只递增 `dev` 后缀**：`v1.0.0-dev.1` → `v1.0.0-dev.2`，不得擅自改主/次/修订号。
-- 当前基线：`v1.0.0-dev.2`（2026-12-18 规则更新时由 v0.9.0 提升；未发布的 v0.10.0 并入 v1.0.0-dev.1 后，本版起按 dev 后缀递增）。Dev 代表开发版。
+- 若用户没有明确指定新版本号，**只递增 `dev` 后缀**：`v1.0.0-dev.2` → `v1.0.0-dev.3`，不得擅自改主/次/修订号。
+- 当前基线：`v1.0.0-dev.3`（2026-12-18 规则更新时由 v0.9.0 提升；未发布的 v0.10.0 并入 v1.0.0-dev.1 后，本版起按 dev 后缀递增）。Dev 代表开发版。
 - 版本号落点必须逐一同步：`ide/package.json`、`ide/package-lock.json`（根与 `packages[""]`）、`ide/src-tauri/tauri.conf.json`、`ide/src-tauri/Cargo.toml`、`ide/src-tauri/Cargo.lock`（`xuantie-foundry` 条目）、`ide/README.md`、`ide/src/ui/layout.ts` 欢迎页 fallback、`ide/versionLog.md`；关于弹窗通过 `getVersion()` 读取，以实际显示为准。
 - 改完铸造厂必须用 `ide\build.cmd` 重新构建 Release 并确认关于页版本显示。
 

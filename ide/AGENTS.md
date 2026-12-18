@@ -4,13 +4,30 @@
 
 - **每次改动铸造厂都必须更新「关于」页面显示的版本号**;开发版遵循 `v<主>.<次>.<修订>-dev.<N>`。
   用户未明确指定新版本号时**只递增 dev 后缀**(如 `v1.0.0-dev.1` → `v1.0.0-dev.2`),不得改主/次/修订号。
-  当前基线:`v1.0.0-dev.2`(2026-12-18 由 v0.9.0 提升;未发布的 v0.10.0 并入 v1.0.0-dev.1;此后每次改动递增 dev 后缀)。
+  当前基线:`v1.0.0-dev.3`(2026-12-18 由 v0.9.0 提升;未发布的 v0.10.0 并入 v1.0.0-dev.1;此后每次改动递增 dev 后缀)。
   版本落点:`ide/package.json`、`ide/package-lock.json`、`ide/src-tauri/tauri.conf.json`、`ide/src-tauri/Cargo.toml`、
   `ide/src-tauri/Cargo.lock`(xuantie-foundry)、`ide/README.md`、`src/ui/layout.ts` 欢迎页 fallback、
   `ide/versionLog.md`;关于弹窗读 `getVersion()`,以实际显示为准;改完必须 `ide\build.cmd` 出 Release。
 - **用户指出一类问题时,必须主动审计并修复所有同类位置,不能只改其列举处**。
   例:改 A 的文档参数名 → 扫完全部内置 API;改信号插入 → 同时改 `addSignalFunction` 与 `openSignalCode`。
   汇报必须列出审计范围、已修同类项与未处理项/原因。
+
+## 安装包(NSIS)纪律
+
+- 安装包界面/流程改在 `src-tauri/nsis/installer.nsi`(基于 Tauri 2 官方 installer.nsi 模板的自定义模板,
+  `tauri.conf.json` 的 `bundle.windows.nsis.template` 指向它);模板内版本/产品名/路径一律用 `{{version}}` 等
+  Tauri 占位符,禁止写死;改模板后必须 `ide\build.cmd` 并用生成的
+  `src-tauri/target/release/nsis/x64/installer.nsi` 核对渲染结果。
+- 更新/覆盖模式:检测本机已装版本(`UNINSTKEY` 的 `DisplayVersion`,旧 WiX 安装走 HKLM 遍历),
+  用 `nsis_tauri_utils::SemverCompare` 比较(已测:dev.2→dev.3=1、0.9.0=1、1.0.0=-1、相同=0、空=1):
+  - 更低版本 → 更新模式:只询问「是否立即更新到 vX」;不显示卸载/重装/目录/开始菜单/完成页;
+  - 相同/更高版本 → 覆盖模式(不卸载,直接覆盖安装到同一目录):只询问「是否用当前安装包 vX 覆盖安装到同一目录」;
+  - 两种模式确认后都会执行 `XtCloseRunningApp`:若铸造厂正在运行,先弹未保存内容警告,确认后
+    `KillProcessCurrentUser` 自动关闭并等待退出;取消则 `Quit` 退出安装、保留运行中的铸造厂;
+  - `/UPDATE`、`/P`、`/S` 不弹确认窗(兼容 updater/静默部署),但仍会先自动关闭旧进程;关闭失败退出并报错;
+  - 旧 WiX 安装确认后自动卸载旧版再装,不向用户展示卸载选项。
+- 运行中检测不要依赖安装目录路径:旧版可能装在自定义目录,按 `xuantie-foundry.exe` 进程名
+  (`FindProcessCurrentUser`/`FindProcess`)判断;`FindProcess*` 返回 0 表示正在运行、1 表示未运行。
 
 ## UI 永久纪律
 
