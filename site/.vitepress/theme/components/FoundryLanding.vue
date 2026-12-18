@@ -10,7 +10,7 @@
 import { ref, computed, onMounted } from 'vue'
 import XtMark from './XtMark.vue'
 
-const GITHUB_RELEASES = 'https://github.com/MARKJY-China/XuanTie-Lang/releases'
+const GITHUB_RELEASES = 'https://github.com/MARKJY-China/XuanTie-Foundry/releases'
 const API = 'https://bbs.xt.markjy.com/api/site/ide'
 
 const DEFAULT_FEATS = [
@@ -83,7 +83,7 @@ onMounted(async () => {
         <span class="fd-sp"></span>
         <a class="fd-lnk" href="/">文档站</a>
         <a class="fd-lnk" href="https://bbs.xt.markjy.com">社区</a>
-        <a class="fd-lnk" href="https://github.com/MARKJY-China/XuanTie-Lang" target="_blank" rel="noopener">GitHub</a>
+        <a class="fd-lnk" href="https://github.com/MARKJY-China/XuanTie-Foundry" target="_blank" rel="noopener">GitHub</a>
       </nav>
 
       <header class="fd-hero">

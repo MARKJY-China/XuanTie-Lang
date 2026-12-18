@@ -6,6 +6,8 @@
 修订号：向后兼容缺陷修复/Bug 修复/小更新
 
 
+> 2026-12-18：铸造厂 IDE 已迁出至独立仓库 **https://github.com/MARKJY-China/XuanTie-Foundry**；本仓库不再包含 `ide/`（已在 `.gitignore` 排除），铸造厂版本与变更史见该仓库 `versionLog.md`。以下历史记录中涉及铸造厂/IDE 的内容仅作存档。
+
 ## v1.0-rc.6-dev.9 (2026-11-21)
 
 > 开发通道（dev）最新预发布；正式 Latest 与 Windows 安装器仍指向 `v1.0-rc.5`。dev 包不签名、不公证，仅供提前试用。

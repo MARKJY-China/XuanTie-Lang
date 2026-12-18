@@ -96,8 +96,8 @@ INVESTIGATION_xt.md
 *.tmp
 玄铁.配置.toml
 /offline-docs/
-/ide/dist
-/ide/src-tauri/target-alt
+# 铸造厂 IDE 已迁至 MARKJY-China/XuanTie-Foundry;本仓库不再包含 IDE 源码
+/ide
 
 # 句读:源码/测试/文档入库;build 产物除外(其下 *.exe 已被全局规则覆盖)
 !/句读/
@@ -114,8 +114,6 @@ INVESTIGATION_xt.md
 !/lib/字符流/测试/**/*.py
 # 渲染库编译冒烟脚本必须入库(同受第 37 行 *.py 全局忽略影响)
 !/lib/渲染/测试/**/*.py
-# vendor 源码被 test* 规则误伤的单文件白名单(DSH 内核构建输入)
-!ide/vendor/dsh/packages/dsh-tools/src/testing.ts
 
 !/lib/SQLite/*.o
 !/lib/HTTP/*.o

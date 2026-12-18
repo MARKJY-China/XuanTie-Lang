@@ -11,11 +11,11 @@
 #
 # 构建范围与 release.yml 的 lang 矩阵一致:语言包 tar.gz × 3 平台
 # (windows_amd64 / linux_x86_64 / darwin_arm64);
-# dev 通道不产安装器、不签名、不发 arm64 / 铸造厂 IDE —— 那些仍只走 release.yml。
+# dev 通道不产安装器、不签名、不发 arm64(铸造厂 IDE 已迁至 XuanTie-Foundry,不在本仓库发布)。
 # hotfix 短分支不触发 dev 构建(dev 只认 develop)。
 #
 # 发布门禁:
-#   - 仅编译器/运行时路径改动才重发 dev Release(IDE/lib/LSP/site/bench/工具链周边等改动不触发);
+#   - 仅编译器/运行时路径改动才重发 dev Release(lib/LSP/site/bench/工具链周边等改动不触发);
 #     范围定义唯一真源 = tools/dev-scope.mjs;
 #     判断基线 = 上一次 dev 滚动 tag 的提交;无旧 dev tag/手动 dispatch 时正常发布。
 #
@@ -91,14 +91,14 @@ jobs:
           echo "$CHANGED"
           echo "=========================================="
           # 仅编译器/运行时路径改动才重发 dev;范围与 dev-release-notes 共用 tools/dev-scope.mjs。
-          # 非编译器/运行时(IDE/lib/LSP/site/bench/工具链周边等)即使改了也不发 dev 包。
+          # 非编译器/运行时(lib/LSP/site/bench/工具链周边等)即使改了也不发 dev 包。
           CHANGED_FILE="${RUNNER_TEMP}/dev-changed.txt"
           printf '%s\n' "$CHANGED" > "$CHANGED_FILE"
           if node tools/dev-scope.mjs --check-file "$CHANGED_FILE"; then
             echo "命中编译器/运行时改动:重发 dev Release"
             echo "publish=true" >> "$GITHUB_OUTPUT"
           else
-            echo "仅非编译器/运行时改动(IDE/lib/LSP/site/bench/工具链周边等):不重发 dev Release"
+            echo "仅非编译器/运行时改动(lib/LSP/site/bench/工具链周边等):不重发 dev Release"
             echo "publish=false" >> "$GITHUB_OUTPUT"
           fi
 

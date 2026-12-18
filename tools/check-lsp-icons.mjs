@@ -24,7 +24,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const EXE = path.join(ROOT, 'build', 'xt_lsp.exe');
 const TABLE = path.join(ROOT, 'lib', 'UI', '图标中文表.xt');
-const IDE_FEATURES = path.join(ROOT, 'ide', 'src', 'lsp', 'features.ts');
 const TCP_PORT = 20807;
 const REQUEST_TIMEOUT_MS = 20000;
 const TCP_CONNECT_TIMEOUT_MS = 10000;
@@ -522,19 +521,6 @@ async function main() {
       `共 ${labelsE.length} 项`,
     );
     check('用例6: 普通补全总数仍为 74(重建 xt_lsp 后含 产出/化 等内建)', labelsE.length === 74, `共 ${labelsE.length} 项: ${labelsE.join(',')}`);
-
-    // --- 用例 7:前端补全触发字符含双引号(契约:ide/src/lsp/features.ts) ---
-    if (existsSync(IDE_FEATURES)) {
-      const features = readFileSync(IDE_FEATURES, 'utf8');
-      const m = /triggerCharacters:\s*\[([^\]]*)\]/.exec(features);
-      check(
-        '用例7: Monaco 补全 provider triggerCharacters 含 "',
-        Boolean(m) && m[1].includes('"'),
-        m ? `[${m[1].trim()}]` : '未找到 triggerCharacters',
-      );
-    } else {
-      console.log('SKIP: 用例7 未找到 ide/src/lsp/features.ts');
-    }
 
     // 缓存复用:第二文档(用例2)响应体应与用例1 同量级(此处仅打印,便于人工判断性能)
     if (resultA) console.log(`\n图标补全 JSON: ${(resultA.bytes / 1024).toFixed(1)} KB / ${resultA.items.length} 项\n`);

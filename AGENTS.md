@@ -105,7 +105,7 @@ GSC(Go 种子编译器)可执行文件永远命名为 `xt_gsc.exe`;XTC(玄铁自
 - 判断标准不是"我写了多少",而是"用户读完能不能立刻回答:我该做什么"。
 
 # Ecosystem Sync Across Sessions (永久规矩,2026-10-17 用户立)
-玄铁生态是多仓库 + 多 AI 会话并行开发(主仓库 `XuanTie`;社区与后台 `XuanTieCommunity`;子域 `ide`、`site`、`lib/*`、`tiepm`)。会话之间**不共享记忆,只有文件能传递**。版本漂移的根因就是"没人把跨仓库的事实写进文件"。
+玄铁生态是多仓库 + 多 AI 会话并行开发(语言主仓库 `XuanTie`;铸造厂 IDE 独立仓库 `XuanTie-Foundry`;社区与后台 `XuanTieCommunity`;子域 `site`、`lib/*`、`tiepm`)。会话之间**不共享记忆,只有文件能传递**。版本漂移的根因就是"没人把跨仓库的事实写进文件"。
 
 **开工第一件事(不是可选)**:
 1. 读本仓库 `AGENTS.md`;
@@ -217,13 +217,14 @@ GSC(Go 种子编译器)可执行文件永远命名为 `xt_gsc.exe`;XTC(玄铁自
 
 ---
 
-## 铸造厂（IDE）版本号规则（永久规则，2026-12-18 用户立）
+## 铸造厂（IDE）已迁出本仓库（2026-12-18 用户立）
 
-- **每一次改动铸造厂（`ide/`）都必须同步更新「关于」页面显示的版本号**；开发版格式为 `v<主>.<次>.<修订>-dev.<N>`。
-- 若用户没有明确指定新版本号，**只递增 `dev` 后缀**：`v1.0.0-dev.2` → `v1.0.0-dev.3`，不得擅自改主/次/修订号。
-- 当前基线：`v1.0.0-dev.3`（2026-12-18 规则更新时由 v0.9.0 提升；未发布的 v0.10.0 并入 v1.0.0-dev.1 后，本版起按 dev 后缀递增）。Dev 代表开发版。
-- 版本号落点必须逐一同步：`ide/package.json`、`ide/package-lock.json`（根与 `packages[""]`）、`ide/src-tauri/tauri.conf.json`、`ide/src-tauri/Cargo.toml`、`ide/src-tauri/Cargo.lock`（`xuantie-foundry` 条目）、`ide/README.md`、`ide/src/ui/layout.ts` 欢迎页 fallback、`ide/versionLog.md`；关于弹窗通过 `getVersion()` 读取，以实际显示为准。
-- 改完铸造厂必须用 `ide\build.cmd` 重新构建 Release 并确认关于页版本显示。
+- 铸造厂源码、AGENTS、版本号规则、安装包与发布流水线已全部迁至独立仓库 **https://github.com/MARKJY-China/XuanTie-Foundry**;
+  本仓库自 2026-12-18 起不再包含 `ide/`,并在 `.gitignore` 排除 `/ide`。
+- **关于铸造厂的任何改动（代码、文档、版本号、安装包、CI、工具、界面/API 文档书数据）只提交到 XuanTie-Foundry,不得传到本仓库。**
+  本仓库只需在语言侧配合(编译器/运行时/GUIDE/API 等)时改动语言侧,并通知/同步到铸造厂仓库。
+- 语言仓库历史提交中的 `ide/` 仅作历史记录,不要恢复、重建或在本仓库继续开发;铸造厂规范与 macOS 构建教程也已移至铸造厂仓库的 `docs/`。
+- 铸造厂版本号规则、同类问题审计细则、安装包更新/覆盖模式与 UI 纪律见 XuanTie-Foundry 的 `AGENTS.md`。
 
 ## 同类问题全面审计（永久规则，2026-12-18 用户立）
 

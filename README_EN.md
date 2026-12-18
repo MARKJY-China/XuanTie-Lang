@@ -90,7 +90,7 @@ XuanTie aims to achieve "XuanTie compiling XuanTie." The current architecture co
 2. **Step 2: Rendering Engine**  
    Implement a native XuanTie rendering engine based on `raylib` or similar low-level wrappers, providing primitives like `画` (draw) and `界面` (UI).
 3. **Step 3: XuanTie Foundry (IDE)**  
-   Write XuanTie's own IDE using XuanTie. At that point, the entire XuanTie toolchain (compiler, rendering engine, IDE) will be written in XuanTie itself.
+   Write XuanTie's own IDE using XuanTie. At that point, the entire XuanTie toolchain (compiler, rendering engine, IDE) will be written in XuanTie itself. Foundry source moved to [XuanTie-Foundry](https://github.com/MARKJY-China/XuanTie-Foundry) on 2026-12-18.
 
 ---
 
