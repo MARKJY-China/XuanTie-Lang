@@ -4,10 +4,10 @@
 
 #define MyAppName "玄铁 (XuanTie)"
 #ifndef MyAppVersion
-#define MyAppVersion "1.0-rc.5"
+#define MyAppVersion "1.0-rc.6"
 #endif
 #ifndef MyOutputBaseFilename
-#define MyOutputBaseFilename "xuantie_v1.0-rc.5_setup"
+#define MyOutputBaseFilename "xuantie_v1.0-rc.6_setup"
 #endif
 
 [Setup]
