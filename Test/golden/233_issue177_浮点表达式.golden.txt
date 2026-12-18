@@ -1,0 +1,3 @@
+compile_ok=True
+exit=0
+8.54233

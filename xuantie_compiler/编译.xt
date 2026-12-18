@@ -9027,8 +9027,11 @@
                 此.写出("  " & _pfIsPtr & " = icmp eq i64 " & _pfPtrBit & ", 0")
                 设 _pfCheckL = 此.标(此.取新标签("op.pfcheck"))
                 设 _pfFbL = 此.标(此.取新标签("op.pffallback"))
+                设 _pfFbRelL = 此.标(此.取新标签("op.pffallback.rel"))
                 设 _pfOvL = 此.标(此.取新标签("op.pfoverload"))
-                此.写出("  br i1 " & _pfIsPtr & ", label %" & _pfCheckL & ", label %" & _pfFbL)
+                // issue #177:非指针左操作数直接落 fallback 时也必须释放 operator 键;
+                // 否则 0 - 浮点 这类“标记整数 - 浮点”每轮泄漏一个键字符串。
+                此.写出("  br i1 " & _pfIsPtr & ", label %" & _pfCheckL & ", label %" & _pfFbRelL)
                 此.写出(_pfCheckL & ":")
                 // 真指针守卫:XT_NULL(0)/小值也满足 LSB==0,直接解引用即段错误——
                 // 先过 real_ptr 判定(>4096),非真指针落 doget 由 dict_get 兜底(与原行为一致)
@@ -9070,9 +9073,14 @@
                 此.写出("  call void @xt_release(i64 " & _lXt2 & ")")
                 此.写出("  call void @xt_release(i64 " & _rXt2 & ")")
                 此.写出("  br label %" & _pfMergeL)
+                此.写出(_pfFbRelL & ":")
+                此.写出("  call void @xt_release(i64 " & _pfKey & ")")
+                此.写出("  br label %" & _pfFbL)
                 此.写出(_pfFbL & ":")
                 设 _pfFbRes = 此.编译内建中缀(节点, 左寄存器, 左类型, 右寄存器, 右类型)
-                此.写_存储_xt(_pfFbRes[0], _pfFbRes[1], _pfRes)
+                // issue #177:内建中缀返回的是已持有引用(调用方拥有);这里只暂存到 alloca,
+                // 不能再 retain(否则结果引用计数多 1,赋值给变量后每轮泄漏一个对象)。
+                此.写出("  store i64 " & 此.确保I64(_pfFbRes[0], _pfFbRes[1]) & ", i64* " & _pfRes)
                 此.写出("  br label %" & _pfMergeL)
                 此.写出(_pfMergeL & ":")
                 // merge 不再统一释放:快路径(标记整数)无需,重载路径已自管,fallback 由内建中缀自释放
@@ -9082,6 +9090,12 @@
                 返 _r
             }
 
+            // issue #177:raw_i64/raw_f64 是裸数值位,不可能是带方法的对象;
+            // 不再为“运算符重载查找”把它装箱成 XTFloat(那会每轮多分配一个对象)。
+            若 左类型 == "raw_f64" 或 左类型 == "raw_i64" {
+                设 _裸数结果 = 此.编译内建中缀(节点, 左寄存器, 左类型, 右寄存器, 右类型)
+                返 _裸数结果
+            }
             设 键Xt = 此.获取字符串对象(魔术方法)
             设 左Xt = 此.确保I64(左寄存器, 左类型)
             
@@ -9134,7 +9148,8 @@
             
             此.写出(fallbackLabel & ":")
             设 fbRes = 此.编译内建中缀(节点, 左寄存器, 左类型, 右寄存器, 右类型)
-            此.写_存储_xt(fbRes[0], fbRes[1], resAddr)
+            // issue #177:内建中缀返回已持有引用,暂存 alloca 不得再 retain(否则结果多持有一份)
+            此.写出("  store i64 " & 此.确保I64(fbRes[0], fbRes[1]) & ", i64* " & resAddr)
             此.写出("  br label %" & mergeLabel)
             
             此.写出(mergeLabel & ":")
@@ -9391,6 +9406,7 @@
                 设 cond2 = 此.取新寄存器()
                 此.写出("  " & cond2 & " = icmp slt i32 " & cmpR2 & ", 0")
                 此.写出("  call void @xt_release(i64 " & 左Xt2 & ")")
+                此.写出("  call void @xt_release(i64 " & 右Xt2 & ")")
                 设 _r = [cond2, "i1"]; 返 _r
             }
             ">" -> {
@@ -9403,6 +9419,7 @@
                 设 cond2 = 此.取新寄存器()
                 此.写出("  " & cond2 & " = icmp sgt i32 " & cmpR2 & ", 0")
                 此.写出("  call void @xt_release(i64 " & 左Xt2 & ")")
+                此.写出("  call void @xt_release(i64 " & 右Xt2 & ")")
                 设 _r = [cond2, "i1"]; 返 _r
             }
             "<=" -> {
@@ -9415,6 +9432,7 @@
                 设 cond2 = 此.取新寄存器()
                 此.写出("  " & cond2 & " = icmp sle i32 " & cmpR2 & ", 0")
                 此.写出("  call void @xt_release(i64 " & 左Xt2 & ")")
+                此.写出("  call void @xt_release(i64 " & 右Xt2 & ")")
                 设 _r = [cond2, "i1"]; 返 _r
             }
             ">=" -> {
@@ -9427,6 +9445,7 @@
                 设 cond2 = 此.取新寄存器()
                 此.写出("  " & cond2 & " = icmp sge i32 " & cmpR2 & ", 0")
                 此.写出("  call void @xt_release(i64 " & 左Xt2 & ")")
+                此.写出("  call void @xt_release(i64 " & 右Xt2 & ")")
                 设 _r = [cond2, "i1"]; 返 _r
             }
             "位与" -> { 指令 = "and" }
@@ -9446,6 +9465,7 @@
                 设 cond = 此.取新寄存器()
                 此.写出("  " & cond & " = icmp ne i32 " & eqRes & ", 0")
                 此.写出("  call void @xt_release(i64 " & 左Xt & ")")
+                此.写出("  call void @xt_release(i64 " & 右Xt & ")")
                 设 _r = [cond, "i1"]
                 返 _r
             }
@@ -9471,6 +9491,8 @@
             设 _bXt = 此.符(此.确保I64(右寄存器, 右类型))
             设 _addRes = 此.取新寄存器()
             此.写出("  " & _addRes & " = call i64 @xt_rt_add(i64 " & _aXt & ", i64 " & _bXt & ")")
+            若 左类型 == "raw_f64" { 此.写出("  call void @xt_release(i64 " & _aXt & ")") }
+            若 右类型 == "raw_f64" { 此.写出("  call void @xt_release(i64 " & _bXt & ")") }
             此.写_释放_xt(左寄存器, 左类型)
             此.写_释放_xt(右寄存器, 右类型)
             设 _radd = [_addRes, "i64"]
@@ -9485,6 +9507,8 @@
             设 _bD = 此.符(此.确保I64(右寄存器, 右类型))
             设 _arD = 此.取新寄存器()
             此.写出("  " & _arD & " = call i64 @\"" & _fd & "\"(i64 " & _aD & ", i64 " & _bD & ")")
+            若 左类型 == "raw_f64" { 此.写出("  call void @xt_release(i64 " & _aD & ")") }
+            若 右类型 == "raw_f64" { 此.写出("  call void @xt_release(i64 " & _bD & ")") }
             此.写_释放_xt(左寄存器, 左类型)
             此.写_释放_xt(右寄存器, 右类型)
             设 _rd = [_arD, "i64"]
@@ -9502,6 +9526,8 @@
                 设 _bX = 此.符(此.确保I64(右寄存器, 右类型))
                 设 _ar = 此.取新寄存器()
                 此.写出("  " & _ar & " = call i64 @\"" & _fn & "\"(i64 " & _aX & ", i64 " & _bX & ")")
+                若 左类型 == "raw_f64" { 此.写出("  call void @xt_release(i64 " & _aX & ")") }
+                若 右类型 == "raw_f64" { 此.写出("  call void @xt_release(i64 " & _bX & ")") }
                 此.写_释放_xt(左寄存器, 左类型)
                 此.写_释放_xt(右寄存器, 右类型)
                 设 _ra = [_ar, "i64"]
