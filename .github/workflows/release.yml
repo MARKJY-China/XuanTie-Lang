@@ -148,6 +148,17 @@ jobs:
           $tag = "${{ github.ref_name }}"
           $ver = $tag.TrimStart('v')
           $outBase = "xuantie_${tag}_windows_amd64_setup"
+          # runner 的 Inno Setup 6.7 不预装中文语言文件(xuantie_setup.iss 使用
+          # compiler:Languages\ChineseSimplified.isl);缺失时从官方 issrc 下载,
+          # 否则 ISCC 会报 Couldn't open include file 直接中断安装器构建。
+          $langDir = Join-Path (Split-Path $iscc.FullName -Parent) 'Languages'
+          $langFile = Join-Path $langDir 'ChineseSimplified.isl'
+          if (-not (Test-Path $langFile)) {
+            Write-Host "未找到 $langFile,从官方 issrc 下载..."
+            New-Item -ItemType Directory -Force -Path $langDir | Out-Null
+            Invoke-WebRequest -UseBasicParsing -Uri 'https://raw.githubusercontent.com/jrsoftware/issrc/main/Files/Languages/ChineseSimplified.isl' -OutFile $langFile
+            if (-not (Test-Path $langFile)) { throw '下载 Inno Setup 中文语言文件失败' }
+          }
           Push-Location release
           try {
             & $iscc.FullName "/DMyAppVersion=$ver" "/DMyOutputBaseFilename=$outBase" xuantie_setup.iss
