@@ -39,6 +39,12 @@ GSC(Go 种子编译器)可执行文件永远命名为 `xt_gsc.exe`;XTC(玄铁自
 - 各级产物哈希需在报告中列出。
 - build/ 内同名旧代产物一律清除,只保留当前一条连续链,防止血统混淆。
 
+# 本机系统环境 XTC 同步 (永久规矩,2026-12-19 用户立)
+`build/dist/` 是**本机系统环境 XTC**:铸造厂设置的 `xtcPath`(`build/dist/xtc.exe`)和 `pao` 直接使用它,不是可留旧的普通构建目录。
+- 凡改动 `runtime/` 或编译器源码(`xuantie_compiler/`),必须同步更新 `build/dist/xtc.exe`(取当前自举链顶)以及 `build/dist/runtime/` 的源码与 5 个预编译 `.o`(`xt_runtime / xt_threadpool / xt_net / xt_tls / xt_process`,用 `clang -target x86_64-w64-windows-gnu -O2 -c runtime/<f>.c -o build/dist/runtime/<f>.o` 重编);不得只更新 `build/runtime/` 而让 `build/dist/runtime/` 停在旧版。
+- 每次改动必须同步修改源码版本号常量(`xuantie_compiler/玄铁.xt` 的 `设 版本号 = "..."`),确保 `xtc -h` 与 `xtc --version`(`-V`)显示的新版本号一致;禁止新编译器/新 runtime 配旧版本号,或只改构建产物不改源码常量。
+- 更新后必须用 `build/dist/xtc.exe` 实测编译链接运行(如 `build/dist/xtc.exe pao <最小测试.xt>`;改 NUI 时另用 `build/dist/xtc.exe 铁 lib/NUI/测试/窗口示例.xt -sc <临时产物>` 验证链接),确认没有未定义符号后再报告完成。
+
 # Git Mutation Approval (永久规矩,2026-08-13 用户立)
 任何 git 变更(commit / push / rebase / reset / 回退 / 分支操作等一切写操作)必须**每次单独请示**,得到用户明确"批准"后才可执行。
 - 不援引前次批准;不把"开工/继续/批准任务"等指令扩大解释为提交授权。

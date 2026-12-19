@@ -3469,10 +3469,65 @@ static char* xt_utf16_to_utf8(const wchar_t* wstr) {
 }
 #endif
 
+/* ==================== 编译期嵌入资源(.xtui 等) ==================== */
+typedef struct {
+    char* path;
+    const unsigned char* data;
+    size_t len;
+} XTEmbedResource;
+
+static XTEmbedResource* g_embed_resources = NULL;
+static size_t g_embed_count = 0;
+static size_t g_embed_cap = 0;
+
+void xt_embed_register(const char* path, const unsigned char* data, size_t len) {
+    if (!path) return;
+    size_t plen = strlen(path);
+    for (size_t i = 0; i < g_embed_count; i++) {
+        if (g_embed_resources[i].path && strcmp(g_embed_resources[i].path, path) == 0) {
+            g_embed_resources[i].data = data;
+            g_embed_resources[i].len = len;
+            return;
+        }
+    }
+    if (g_embed_count == g_embed_cap) {
+        size_t ncap = g_embed_cap ? g_embed_cap * 2 : 16;
+        XTEmbedResource* n = (XTEmbedResource*)realloc(g_embed_resources, ncap * sizeof(XTEmbedResource));
+        if (!n) {
+            fprintf(stderr, "错误: 嵌入资源表分配失败\n");
+            exit(1);
+        }
+        g_embed_resources = n;
+        g_embed_cap = ncap;
+    }
+    char* copy = (char*)malloc(plen + 1);
+    if (!copy) {
+        fprintf(stderr, "错误: 嵌入资源路径分配失败\n");
+        exit(1);
+    }
+    memcpy(copy, path, plen + 1);
+    g_embed_resources[g_embed_count].path = copy;
+    g_embed_resources[g_embed_count].data = data;
+    g_embed_resources[g_embed_count].len = len;
+    g_embed_count++;
+}
+
+static int xt_embed_find(const char* path, const unsigned char** out_data, size_t* out_len) {
+    if (!path) return 0;
+    for (size_t i = 0; i < g_embed_count; i++) {
+        if (g_embed_resources[i].path && strcmp(g_embed_resources[i].path, path) == 0) {
+            if (out_data) *out_data = g_embed_resources[i].data;
+            if (out_len) *out_len = g_embed_resources[i].len;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /**
- * @brief 文件读取
+ * @brief 文件读取(磁盘)
  */
-XTValue xt_file_read(XTValue path_val) {
+static XTValue xt_file_read_fs(XTValue path_val) {
     if (!XT_IS_REAL_PTR(path_val)) return (XTValue)xt_result_new(0, NULL, (void*)xt_string_new("路径无效"));
     XTObject* obj = (XTObject*)path_val;
     if (obj->type_id != XT_TYPE_STRING) return (XTValue)xt_result_new(0, NULL, (void*)xt_string_new("路径无效"));
@@ -3512,6 +3567,23 @@ XTValue xt_file_read(XTValue path_val) {
     XTString* content = xt_string_new_len(buf, read);
     free(buf);
     return (XTValue)xt_result_new(1, (void*)content, NULL);
+}
+
+XTValue xt_file_read_external(XTValue path_val) {
+    return xt_file_read_fs(path_val);
+}
+
+XTValue xt_file_read(XTValue path_val) {
+    if (XT_IS_REAL_PTR(path_val) && ((XTObject*)path_val)->type_id == XT_TYPE_STRING) {
+        XTString* p = (XTString*)path_val;
+        const unsigned char* data = NULL;
+        size_t len = 0;
+        if (xt_embed_find(p->data, &data, &len)) {
+            XTString* content = xt_string_new_len((const char*)data, len);
+            return (XTValue)xt_result_new(1, (void*)content, NULL);
+        }
+    }
+    return xt_file_read_fs(path_val);
 }
 
 /**

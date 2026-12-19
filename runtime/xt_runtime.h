@@ -695,8 +695,12 @@ XTValue xt_json_try_deserialize(XTValue json_val);
 
 // --- 文件 I/O 接口 ---
 
-/// 读取文件内容，返回 Result 包装的字符串
+/// 读取文件内容，返回 Result 包装的字符串;编译期嵌入的资源优先命中
 XTValue xt_file_read(XTValue path);
+/// 读取磁盘文件(绕过编译期嵌入资源表);供 NUI 选择 {"外部": 真} 时使用
+XTValue xt_file_read_external(XTValue path);
+/// 编译器生成代码在入口登记编译期嵌入资源(路径字面量 → 只读字节数据)
+void xt_embed_register(const char* path, const unsigned char* data, size_t len);
 /// 写入内容到文件，返回 Result 包装的布尔值
 XTValue xt_file_write(XTValue path, XTValue content);
 XTValue xt_file_exists(XTValue path);

@@ -1,0 +1,45 @@
+{
+  "windows": [
+    {
+      "name": "主窗口",
+      "title": "主窗口",
+      "width": 300,
+      "height": 200,
+      "background": "#F7F7F7",
+      "code": "src/主窗口.xt",
+      "components": [
+        {
+          "id": "主标题",
+          "type": "文本",
+          "layout": { "x": 16, "y": 16, "w": 200, "h": 32 },
+          "props": { "内容": "主窗口内容" },
+          "children": []
+        }
+      ]
+    },
+    {
+      "name": "设置窗口",
+      "title": "设置",
+      "width": 320,
+      "height": 180,
+      "background": "#FFFFFF",
+      "code": "src/设置窗口.xt",
+      "components": [
+        {
+          "id": "标题1",
+          "type": "文本",
+          "layout": { "x": 16, "y": 16, "w": 240, "h": 32 },
+          "props": { "内容": "设置页", "字号": 16, "字色": "#222222" },
+          "children": []
+        },
+        {
+          "id": "按钮1",
+          "type": "按钮",
+          "layout": { "x": 16, "y": 64, "w": 140, "h": 40 },
+          "props": { "标题": "应用", "圆角": 6, "底色": "#E8842C", "字色": "#FFFFFF" },
+          "children": []
+        }
+      ]
+    }
+  ]
+}

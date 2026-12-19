@@ -17,5 +17,8 @@
 }
 
 NUI.初始化()
-设 窗 = NUI.加载界面带选项("lib/NUI/测试/界面.xtui", {"窗口": 真, "字体": "assets/HarmonyOS_Sans_SC_Regular.ttf"})
+// .xtui 由编译器默认嵌入可执行文件,字面量路径按源文件目录解析(运行期不再依赖工作目录里的界面文件)
+设 字体路径 = "../../assets/HarmonyOS_Sans_SC_Regular.ttf"
+若 文件.存在?("assets/HarmonyOS_Sans_SC_Regular.ttf") { 字体路径 = "assets/HarmonyOS_Sans_SC_Regular.ttf" }
+设 窗 = NUI.加载界面带选项("./界面.xtui", {"窗口": 真, "字体": 字体路径})
 NUI.运行()

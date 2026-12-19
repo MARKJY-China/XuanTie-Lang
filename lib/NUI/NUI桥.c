@@ -1,4 +1,4 @@
-// NUI桥.c — 玄铁 NUI 库 C 桥接层 v0.3.0
+// NUI桥.c — 玄铁 NUI 库 C 桥接层 v0.4.0
 // 将 XuanTie 的 i64 标记值与 LVGL v9.6.0 互调。
 // 对标:LVGL v9.6.0(配置见同目录 lv_conf.h;静态库 liblvgl.a 由 构建-lvgl.py 产出)
 //
@@ -194,10 +194,12 @@ static void xt_nui_flush(lv_display_t* disp, const lv_area_t* area, uint8_t* px_
     lv_display_flush_ready(disp);
 }
 
+static void xt_nui_register_custom_events(void);
+
 // NUI 初始化:创建任何控件、显示、字体之前必须调用一次;重复调用无副作用
 void xt_nui_init(void) {
-    if (lv_is_initialized()) return;
-    lv_init();
+    if (!lv_is_initialized()) lv_init();
+    xt_nui_register_custom_events();   // 右键/自定义事件码需在控件登记事件之前注册
 }
 
 // 是否已初始化 → 布尔
@@ -324,7 +326,8 @@ void xt_nui_save_bmp(uintptr_t path) {
 // ============================================================
 // LVGL 只负责把控件画到内存帧缓冲;窗口、OpenGL 上下文、鼠标键盘事件与主循环由 raylib 充当宿主:
 //   每帧: 同步输入法组合串 → lv_timer_handler(画进帧缓冲) → 脏帧上传纹理 → 画满窗口 →
-//         EndDrawing(交换缓冲 + 泵事件) → 把本帧收到的字符/键推入队列(下一帧消费)
+//         EndDrawing(交换缓冲 + 泵事件) → 字符(转 UTF-8 打包键码)/特殊键入队(下一帧消费) +
+//         滚轮滚动 + 右键三态事件
 // 输入法(Windows):上屏字符经 raylib GetCharPressed(WM_CHAR) 收到;组合中串由 渲染桥 的
 //   Win32 IME 钩子(XT_IME_*)取回,临时插进焦点编辑框做内联预编辑,提交或取消时再撤掉。
 
@@ -336,12 +339,105 @@ static uint32_t g_key_q[64];
 static int g_key_head = 0, g_key_tail = 0;
 static lv_obj_t* g_focus_textarea = NULL;
 static char g_ime_prev[256];   // 上一帧插进编辑框的预编辑串(UTF-8)
+static int g_ime_x = -1, g_ime_y = -1;   // 上次设置的候选窗位置
+static float g_wheel_acc_x = 0.0f, g_wheel_acc_y = 0.0f;  // 滚轮累计(支持小数步进)
+static uintptr_t g_rclick_handle = 0;   // 右键按下时命中的控件句柄(松开在同一控件上才算右键点击)
+static int g_r_down_prev = 0;           // 上一帧右键按下状态(边缘检测)
+static uint32_t g_evt_rpress = 0, g_evt_rrelease = 0, g_evt_rclick = 0;  // 右键自定义事件码(init 时注册)
+static uintptr_t xt_nui_register(lv_obj_t* obj);
+static lv_obj_t* xt_nui_try_obj(uintptr_t h);
+
+// 屏幕坐标下找最深的可点击控件(与 LVGL 指针设备同一命中算法:sys → top → 活动屏幕 → bottom)
+static lv_obj_t* xt_nui_search_under(lv_point_t pt) {
+    if (!g_disp.disp) return NULL;
+    lv_obj_t* o = lv_indev_search_obj(lv_display_get_layer_sys(g_disp.disp), &pt);
+    if (o) return o;
+    o = lv_indev_search_obj(lv_display_get_layer_top(g_disp.disp), &pt);
+    if (o) return o;
+    o = lv_indev_search_obj(lv_display_get_screen_active(g_disp.disp), &pt);
+    if (o) return o;
+    return lv_indev_search_obj(lv_display_get_layer_bottom(g_disp.disp), &pt);
+}
+
+// 鼠标滚轮:指针下是滚筒则切换选项;否则滚动最近的可滚动祖先(每步 40px,动画滚动)
+static void xt_nui_apply_wheel(float wx, float wy) {
+    if (!g_disp.disp) return;
+    g_wheel_acc_x += wx;
+    g_wheel_acc_y += wy;
+    int steps_x = (int)g_wheel_acc_x;
+    int steps_y = (int)g_wheel_acc_y;
+    g_wheel_acc_x -= (float)steps_x;
+    g_wheel_acc_y -= (float)steps_y;
+    if (steps_x == 0 && steps_y == 0) return;
+    Vector2 mp = GetMousePosition();
+    lv_point_t pt = { (int32_t)mp.x, (int32_t)mp.y };
+    lv_obj_t* hit = xt_nui_search_under(pt);
+    if (!hit) return;
+    if (steps_y != 0) {
+        for (lv_obj_t* o = hit; o; o = lv_obj_get_parent(o)) {
+            if (lv_obj_has_class(o, &lv_roller_class)) {
+                int32_t cur = (int32_t)lv_roller_get_selected(o);
+                int32_t cnt = (int32_t)lv_roller_get_option_count(o);
+                int32_t next = cur - steps_y;   // 上滚(正步) = 上一项
+                if (next < 0) next = 0;
+                if (cnt > 0 && next >= cnt) next = cnt - 1;
+                if (next != cur) lv_roller_set_selected(o, (uint32_t)next, LV_ANIM_OFF);
+                return;
+            }
+        }
+    }
+    for (lv_obj_t* o = hit; o; o = lv_obj_get_parent(o)) {
+        if (!lv_obj_is_scrollable(o)) continue;
+        lv_obj_update_layout(o);
+        lv_dir_t dir = lv_obj_get_scroll_dir(o);
+        int32_t dx = 0, dy = 0;
+        if (steps_y != 0 && (dir & LV_DIR_VER) && (lv_obj_get_scroll_top(o) > 0 || lv_obj_get_scroll_bottom(o) > 0)) {
+            dy = steps_y * 40;   // 上滚(正)→ 子项下移(看上方内容)
+        }
+        if (steps_x != 0 && (dir & LV_DIR_HOR) && (lv_obj_get_scroll_left(o) > 0 || lv_obj_get_scroll_right(o) > 0)) {
+            dx = -steps_x * 40;
+        }
+        if (dx != 0 || dy != 0) {
+            lv_obj_scroll_by_bounded(o, dx, dy, LV_ANIM_ON);
+            return;
+        }
+    }
+}
 
 static void xt_nui_push_key(uint32_t k) {
     int next = (g_key_tail + 1) % 64;
     if (next == g_key_head) return;   // 队列满(单帧超过 63 个输入事件):丢弃新键,不破坏队列
     g_key_q[g_key_tail] = k;
     g_key_tail = next;
+}
+
+// Unicode 码点 → LVGL 键码(LV_TXT_ENC_UTF8:UTF-8 字节按小端打包进 uint32)。
+// LVGL 9.6 文本控件把按键码当已编码字符处理(与官方 Windows 驱动一致):
+// 直接塞码点会把中文码点 0x4E2D 拆成 "-N" 两个 ASCII 字节。ASCII/控制码(<0x80)原样返回。
+static uint32_t xt_nui_unicode_to_key(uint32_t cp) {
+    if (cp < 0x80) return cp;
+    if (cp < 0x800) {
+        return ((cp >> 6) & 0x1F) | 0xC0u | (((cp & 0x3F) | 0x80u) << 8);
+    }
+    if (cp < 0x10000) {
+        return ((cp >> 12) & 0x0F) | 0xE0u | ((((cp >> 6) & 0x3F) | 0x80u) << 8)
+               | (((cp & 0x3F) | 0x80u) << 16);
+    }
+    if (cp < 0x110000) {
+        return ((cp >> 18) & 0x07) | 0xF0u | ((((cp >> 12) & 0x3F) | 0x80u) << 8)
+               | ((((cp >> 6) & 0x3F) | 0x80u) << 16) | (((cp & 0x3F) | 0x80u) << 24);
+    }
+    return 0;
+}
+
+// LVGL 键码(UTF-8 打包)→ Unicode 码点(供事件字典「键」给用户);控制码 <0x80 原样返回
+static uint32_t xt_nui_key_to_unicode(uint32_t k) {
+    if (k < 0x80) return k;
+    uint32_t b0 = k & 0xFFu, b1 = (k >> 8) & 0xFFu, b2 = (k >> 16) & 0xFFu, b3 = (k >> 24) & 0xFFu;
+    if ((b0 & 0xE0u) == 0xC0u) return ((b0 & 0x1Fu) << 6) | (b1 & 0x3Fu);
+    if ((b0 & 0xF0u) == 0xE0u) return ((b0 & 0x0Fu) << 12) | ((b1 & 0x3Fu) << 6) | (b2 & 0x3Fu);
+    if ((b0 & 0xF8u) == 0xF0u) return ((b0 & 0x07u) << 18) | ((b1 & 0x3Fu) << 12) | ((b2 & 0x3Fu) << 6) | (b3 & 0x3Fu);
+    return k;
 }
 
 // raylib 键码 → LVGL 特殊键(LV_KEY_* 是 Unicode 控制码,与普通字符码点共用同一通道)
@@ -400,6 +496,14 @@ static int xt_nui_utf8_count(const char* s) {
 // 同步输入法预编辑串:组合串变化时,先删掉上一帧插入的字符,再插入当前组合串
 static void xt_nui_sync_ime(void) {
     if (!g_focus_textarea) return;
+    // 焦点编辑框位置可能因布局/滚动变化:候选窗位置跟着走
+    lv_area_t fa;
+    lv_obj_get_coords(g_focus_textarea, &fa);
+    int fx = fa.x1 + 8, fy = fa.y2 + 4;
+    if (fx != g_ime_x || fy != g_ime_y) {
+        g_ime_x = fx; g_ime_y = fy;
+        XT_SetIMEPos((uintptr_t)fx, (uintptr_t)fy);
+    }
     uintptr_t comp_obj = XT_IME_GetComp();   // 新 XTString 对象,用完要还
     const char* comp = "";
     if (IS_REAL(comp_obj) && ((XTObject*)comp_obj)->type_id == XT_TYPE_STRING) {
@@ -418,16 +522,23 @@ static void xt_nui_sync_ime(void) {
     if (IS_REAL(comp_obj)) xt_release(comp_obj);
 }
 
-// 编辑框获焦:打开输入法并把候选窗定位到编辑框下方;失焦:关闭输入法并清预编辑记录
+// 编辑框获焦:打开输入法并把候选窗定位到编辑框下方
+static void xt_nui_ta_focus_apply(lv_obj_t* o) {
+    g_focus_textarea = o;
+    XT_IME_Enable(1);
+    lv_area_t a;
+    lv_obj_get_coords(o, &a);
+    int fx = a.x1 + 8, fy = a.y2 + 4;
+    g_ime_x = fx; g_ime_y = fy;
+    XT_SetIMEPos((uintptr_t)fx, (uintptr_t)fy);
+}
+
+// 编辑框焦点事件:获焦打开输入法并定位候选窗;失焦关闭输入法并清预编辑记录
 static void xt_nui_ta_focus_cb(lv_event_t* e) {
     lv_obj_t* o = (lv_obj_t*)lv_event_get_target(e);
     lv_event_code_t code = lv_event_get_code(e);
     if (code == LV_EVENT_FOCUSED) {
-        g_focus_textarea = o;
-        XT_IME_Enable(1);
-        lv_area_t a;
-        lv_obj_get_coords(o, &a);
-        XT_SetIMEPos((uintptr_t)(a.x1 + 8), (uintptr_t)(a.y2 + 4));
+        xt_nui_ta_focus_apply(o);
     } else if (code == LV_EVENT_DEFOCUSED) {
         if (g_focus_textarea == o) {
             g_focus_textarea = NULL;
@@ -510,6 +621,12 @@ uintptr_t xt_nui_window_create(uintptr_t w, uintptr_t h, uintptr_t title) {
     g_key_tail = 0;
     g_focus_textarea = NULL;
     g_ime_prev[0] = 0;
+    g_ime_x = -1;
+    g_ime_y = -1;
+    g_wheel_acc_x = 0.0f;
+    g_wheel_acc_y = 0.0f;
+    g_rclick_handle = 0;
+    g_r_down_prev = 0;
     XT_IME_Hook();      // Win32:子类化窗口过程截组合串;其它平台空操作
     XT_IME_Enable(0);   // 默认关输入法,编辑框获焦时再开
     g_win_active = 1;
@@ -541,18 +658,46 @@ void xt_nui_window_frame(void) {
     DrawTexturePro(g_win_tex, src, dst, origin, 0.0f, WHITE);
     EndDrawing();   // 交换缓冲 + 泵输入事件
     int c;
-    while ((c = GetCharPressed()) != 0) xt_nui_push_key((uint32_t)c);
+    while ((c = GetCharPressed()) != 0) xt_nui_push_key(xt_nui_unicode_to_key((uint32_t)c));
     int k;
     while ((k = GetKeyPressed()) != 0) {
         uint32_t lk = xt_nui_map_key(k);
         if (lk != 0) xt_nui_push_key(lk);
     }
+    Vector2 wv = GetMouseWheelMoveV();
+    if (wv.x != 0.0f || wv.y != 0.0f) xt_nui_apply_wheel(wv.x, wv.y);
+    // 右键三态:自管按下/松开边缘,命中同一控件才算右键点击
+    Vector2 mp = GetMousePosition();
+    lv_point_t pt = { (int32_t)mp.x, (int32_t)mp.y };
+    int r_down = IsMouseButtonDown(MOUSE_BUTTON_RIGHT) ? 1 : 0;
+    if (r_down && !g_r_down_prev) {
+        lv_obj_t* t = xt_nui_search_under(pt);
+        if (t) {
+            g_rclick_handle = xt_nui_register(t);
+            lv_obj_send_event(t, (lv_event_code_t)g_evt_rpress, NULL);
+        } else {
+            g_rclick_handle = 0;
+        }
+    }
+    if (!r_down && g_r_down_prev) {
+        lv_obj_t* t = xt_nui_search_under(pt);
+        if (t) {
+            lv_obj_send_event(t, (lv_event_code_t)g_evt_rrelease, NULL);
+            if (g_rclick_handle != 0 && xt_nui_try_obj(g_rclick_handle) == t) {
+                lv_obj_send_event(t, (lv_event_code_t)g_evt_rclick, NULL);
+            }
+        }
+        g_rclick_handle = 0;
+    }
+    g_r_down_prev = r_down;
 }
 
 // 关闭窗口():卸载纹理并关窗口(幂等)
 void xt_nui_window_close(void) {
     if (!g_win_active) return;
     g_win_active = 0;
+    g_rclick_handle = 0;
+    g_r_down_prev = 0;
     if (g_win_tex.id != 0) {
         UnloadTexture(g_win_tex);
         g_win_tex.id = 0;
@@ -664,11 +809,47 @@ static const struct { const char* name; uint32_t code; } g_event_names[] = {
     { "滚动",       LV_EVENT_SCROLL },
 };
 
+static const struct { const char* name; uint32_t code; } g_event_names_more[] = {
+    { "确认",       LV_EVENT_READY },
+    { "取消",       LV_EVENT_CANCEL },
+    { "按键",       LV_EVENT_KEY },
+};
+
+// 右键三态:LVGL 指针设备只有左键,右键按下/松开/点击用自定义事件码补足
+static void xt_nui_register_custom_events(void) {
+    if (g_evt_rclick != 0) return;
+    g_evt_rpress = lv_event_register_id();
+    g_evt_rrelease = lv_event_register_id();
+    g_evt_rclick = lv_event_register_id();
+}
+
 static const char* xt_nui_event_name(uint32_t code) {
     for (size_t i = 0; i < sizeof(g_event_names) / sizeof(g_event_names[0]); i++) {
         if ((uint32_t)g_event_names[i].code == code) return g_event_names[i].name;
     }
+    for (size_t i = 0; i < sizeof(g_event_names_more) / sizeof(g_event_names_more[0]); i++) {
+        if ((uint32_t)g_event_names_more[i].code == code) return g_event_names_more[i].name;
+    }
+    if (code != 0) {
+        if (code == g_evt_rpress) return "右键按下";
+        if (code == g_evt_rrelease) return "右键松开";
+        if (code == g_evt_rclick) return "右键点击";
+    }
     return "";
+}
+
+// 事件名 → 事件码;返回 1 找到、0 未找到
+static int xt_nui_event_code(const char* want, uint32_t* out) {
+    for (size_t i = 0; i < sizeof(g_event_names) / sizeof(g_event_names[0]); i++) {
+        if (strcmp(want, g_event_names[i].name) == 0) { *out = (uint32_t)g_event_names[i].code; return 1; }
+    }
+    for (size_t i = 0; i < sizeof(g_event_names_more) / sizeof(g_event_names_more[0]); i++) {
+        if (strcmp(want, g_event_names_more[i].name) == 0) { *out = (uint32_t)g_event_names_more[i].code; return 1; }
+    }
+    if (strcmp(want, "右键按下") == 0) { *out = g_evt_rpress; return g_evt_rpress != 0; }
+    if (strcmp(want, "右键松开") == 0) { *out = g_evt_rrelease; return g_evt_rrelease != 0; }
+    if (strcmp(want, "右键点击") == 0) { *out = g_evt_rclick; return g_evt_rclick != 0; }
+    return 0;
 }
 
 // LVGL → 玄铁 的回调中转:一律以 LV_EVENT_ALL 登记,在这里按用户关心的事件过滤,
@@ -683,26 +864,31 @@ static void xt_nui_event_trampoline(lv_event_t* e) {
     }
     if (cb->filter != LV_EVENT_ALL && code != cb->filter) return;
 
-    // 事件参数 = 字典 {"事件": 事件名, "事件码": 事件码, "目标": 目标控件句柄}
-    uintptr_t dict = (uintptr_t)xt_dict_new(4);
+    // 事件参数 = 字典 {"事件": 事件名, "事件码": 事件码, "目标": 目标控件句柄, "键": 按键码(非按键事件为 0)}
+    uint32_t key = 0;
+    if (code == LV_EVENT_KEY) key = xt_nui_key_to_unicode(lv_event_get_key(e));
+    uintptr_t dict = (uintptr_t)xt_dict_new(5);
     uintptr_t k1 = (uintptr_t)xt_string_new("事件");
     uintptr_t v1 = (uintptr_t)xt_string_new(xt_nui_event_name(code));
     uintptr_t k2 = (uintptr_t)xt_string_new("事件码");
     uintptr_t k3 = (uintptr_t)xt_string_new("目标");
+    uintptr_t k4 = (uintptr_t)xt_string_new("键");
     xt_dict_set(dict, k1, v1);
     xt_dict_set(dict, k2, XT_FROM_INT((int64_t)code));
     xt_dict_set(dict, k3, xt_nui_register((lv_obj_t*)lv_event_get_target(e)));
-    xt_release(k1); xt_release(v1); xt_release(k2); xt_release(k3);
+    xt_dict_set(dict, k4, XT_FROM_INT((int64_t)key));
+    xt_release(k1); xt_release(v1); xt_release(k2); xt_release(k3); xt_release(k4);
 
     uintptr_t r = xt_closure_call1(cb->fn, dict);
     if (IS_REAL(r)) xt_release(r);   // 返回值若为对象,调用方负责释放
     xt_release(dict);
 }
 
-// 添加事件(控件, 回调, 事件名):事件名 = "点击"/"按下"/"松开"/"长按"/"值改变"/"选中"/
-// "取消选中"/"获得焦点"/"失去焦点"/"滚动"/"全部"。回调必须是单参函数:函(事件) { … },
+// 添加事件(控件, 回调, 事件名):事件名见 xt_nui_event_code 支持的名字(含 确认/取消/按键/
+// 右键按下/右键松开/右键点击)或 "全部"。回调必须是单参函数:函(事件) { … },
 // 事件 是上面那个字典。控件删除时自动解除。
 void xt_nui_add_event(uintptr_t obj_h, uintptr_t fn, uintptr_t name) {
+    xt_nui_register_custom_events();
     lv_obj_t* obj = xt_nui_obj(obj_h);
     if (!IS_REAL(fn) || ((XTObject*)fn)->type_id != XT_TYPE_FUNCTION) {
         xt_nui_fail("添加事件 的回调必须是函数。", "写成 函(事件) { … }。");
@@ -710,12 +896,8 @@ void xt_nui_add_event(uintptr_t obj_h, uintptr_t fn, uintptr_t name) {
     const char* want = xt_cstr(name);
     uint32_t filter = LV_EVENT_ALL;
     if (strcmp(want, "全部") != 0) {
-        int found = 0;
-        for (size_t i = 0; i < sizeof(g_event_names) / sizeof(g_event_names[0]); i++) {
-            if (strcmp(want, g_event_names[i].name) == 0) { filter = (uint32_t)g_event_names[i].code; found = 1; break; }
-        }
-        if (!found) {
-            xt_nui_fail("添加事件 的事件名无效。", "可用:点击/按下/松开/长按/值改变/选中/取消选中/获得焦点/失去焦点/滚动/全部。");
+        if (!xt_nui_event_code(want, &filter)) {
+            xt_nui_fail("添加事件 的事件名无效。", "可用:点击/按下/松开/长按/值改变/选中/取消选中/获得焦点/失去焦点/滚动/确认/取消/按键/右键按下/右键松开/右键点击/全部。");
         }
     }
     XT_NUI_Callback* cb = (XT_NUI_Callback*)malloc(sizeof(XT_NUI_Callback));
@@ -728,15 +910,81 @@ void xt_nui_add_event(uintptr_t obj_h, uintptr_t fn, uintptr_t name) {
 
 // 发送事件(控件, 事件名) → 布尔(事件是否被处理过):以代码方式触发一个事件
 uintptr_t xt_nui_send_event(uintptr_t obj_h, uintptr_t name) {
+    xt_nui_register_custom_events();
     lv_obj_t* obj = xt_nui_obj(obj_h);
     const char* want = xt_cstr(name);
-    for (size_t i = 0; i < sizeof(g_event_names) / sizeof(g_event_names[0]); i++) {
-        if (strcmp(want, g_event_names[i].name) == 0) {
-            return lv_obj_send_event(obj, (lv_event_code_t)g_event_names[i].code, NULL) == LV_RESULT_OK ? 1 : 0;
-        }
+    uint32_t code = 0;
+    if (!xt_nui_event_code(want, &code)) {
+        xt_nui_fail("发送事件 的事件名无效。", "可用:点击/按下/松开/长按/值改变/选中/取消选中/获得焦点/失去焦点/滚动/确认/取消/按键/右键按下/右键松开/右键点击。");
     }
-    xt_nui_fail("发送事件 的事件名无效。", "可用:点击/按下/松开/长按/值改变/选中/取消选中/获得焦点/失去焦点/滚动。");
-    return 0;
+    return lv_obj_send_event(obj, (lv_event_code_t)code, NULL) == LV_RESULT_OK ? 1 : 0;
+}
+
+// 发送按键(控件, 键码) → 布尔:把 LV_EVENT_KEY 直接发给控件(键码为 Unicode 码点或 LV_KEY_* 控制码)
+uintptr_t xt_nui_send_key(uintptr_t obj_h, uintptr_t key) {
+    lv_obj_t* obj = xt_nui_obj(obj_h);
+    int64_t raw = xt_num(key);
+    uint32_t k = raw < 0 ? 0u : xt_nui_unicode_to_key((uint32_t)raw);
+    return lv_obj_send_event(obj, LV_EVENT_KEY, &k) == LV_RESULT_OK ? 1 : 0;
+}
+
+// ============================================================
+// 滚动与键盘焦点
+// ============================================================
+// 滚动(控件, dx, dy):按位移滚动(边界夹取,不播动画)
+void xt_nui_scroll_by(uintptr_t h, uintptr_t dx, uintptr_t dy) {
+    lv_obj_scroll_by_bounded(xt_nui_obj(h), (int32_t)xt_num(dx), (int32_t)xt_num(dy), LV_ANIM_OFF);
+}
+// 滚动到(控件, x, y):滚动到指定偏移(不播动画)
+void xt_nui_scroll_to(uintptr_t h, uintptr_t x, uintptr_t y) {
+    lv_obj_scroll_to(xt_nui_obj(h), (int32_t)xt_num(x), (int32_t)xt_num(y), LV_ANIM_OFF);
+}
+// 滚动到可见(控件):滚动其父容器使该控件可见(不播动画)
+void xt_nui_scroll_to_view(uintptr_t h) {
+    lv_obj_scroll_to_view(xt_nui_obj(h), LV_ANIM_OFF);
+}
+uintptr_t xt_nui_get_scroll_x(uintptr_t h) {
+    return XT_FROM_INT((int64_t)lv_obj_get_scroll_x(xt_nui_obj(h)));
+}
+uintptr_t xt_nui_get_scroll_y(uintptr_t h) {
+    return XT_FROM_INT((int64_t)lv_obj_get_scroll_y(xt_nui_obj(h)));
+}
+
+// 默认焦点组:没有就建一个(离屏也可用焦点/键盘导航)
+static lv_group_t* xt_nui_default_group(void) {
+    lv_group_t* g = lv_group_get_default();
+    if (!g) {
+        g = lv_group_create();
+        lv_group_set_default(g);
+    }
+    return g;
+}
+// 把控件挂进默认焦点组并允许点击获焦
+static void xt_nui_focus_attach(lv_obj_t* o) {
+    if (!o) return;
+    lv_group_t* g = xt_nui_default_group();
+    if (lv_obj_get_group(o) != g) lv_group_add_obj(g, o);
+    lv_obj_set_click_focusable(o, true);
+}
+// 置焦点(控件)
+void xt_nui_focus_set(uintptr_t h) {
+    lv_obj_t* o = xt_nui_obj(h);
+    xt_nui_focus_attach(o);
+    lv_group_focus_obj(o);
+}
+// 取焦点() → 控件句柄;无焦点返回 0
+uintptr_t xt_nui_focus_get(void) {
+    lv_group_t* g = lv_group_get_default();
+    if (!g) return XT_FROM_INT(0);
+    lv_obj_t* f = lv_group_get_focused(g);
+    return f ? xt_nui_register(f) : XT_FROM_INT(0);
+}
+// 下一焦点()/上一焦点():在同一焦点组内切换焦点
+void xt_nui_focus_next(void) {
+    lv_group_focus_next(xt_nui_default_group());
+}
+void xt_nui_focus_prev(void) {
+    lv_group_focus_prev(xt_nui_default_group());
 }
 
 // ============================================================
@@ -1067,6 +1315,41 @@ uintptr_t xt_nui_textarea_get_text(uintptr_t h) {
 void xt_nui_textarea_set_placeholder(uintptr_t h, uintptr_t text) {
     lv_textarea_set_placeholder_text(xt_nui_obj(h), xt_cstr(text));
 }
+// 编辑框:单行/密码模式/最大长度/光标位置/可接受字符/光标移动
+void xt_nui_textarea_set_one_line(uintptr_t h, uintptr_t on) {
+    lv_textarea_set_one_line(xt_nui_obj(h), xt_truth(on) ? true : false);
+}
+uintptr_t xt_nui_textarea_get_one_line(uintptr_t h) {
+    return lv_textarea_get_one_line(xt_nui_obj(h)) ? 1 : 0;
+}
+void xt_nui_textarea_set_password_mode(uintptr_t h, uintptr_t on) {
+    lv_textarea_set_password_mode(xt_nui_obj(h), xt_truth(on) ? true : false);
+}
+uintptr_t xt_nui_textarea_get_password_mode(uintptr_t h) {
+    return lv_textarea_get_password_mode(xt_nui_obj(h)) ? 1 : 0;
+}
+void xt_nui_textarea_set_max_length(uintptr_t h, uintptr_t n) {
+    int64_t v = xt_num(n);
+    lv_textarea_set_max_length(xt_nui_obj(h), (uint32_t)(v < 0 ? 0 : v));
+}
+uintptr_t xt_nui_textarea_get_max_length(uintptr_t h) {
+    return XT_FROM_INT((int64_t)lv_textarea_get_max_length(xt_nui_obj(h)));
+}
+void xt_nui_textarea_set_cursor_pos(uintptr_t h, uintptr_t pos) {
+    lv_textarea_set_cursor_pos(xt_nui_obj(h), (int32_t)xt_num(pos));
+}
+uintptr_t xt_nui_textarea_get_cursor_pos(uintptr_t h) {
+    return XT_FROM_INT((int64_t)lv_textarea_get_cursor_pos(xt_nui_obj(h)));
+}
+// 空串表示不限制可输入字符
+void xt_nui_textarea_set_accepted_chars(uintptr_t h, uintptr_t text) {
+    const char* s = xt_cstr(text);
+    lv_textarea_set_accepted_chars(xt_nui_obj(h), s[0] ? s : NULL);
+}
+void xt_nui_textarea_cursor_left(uintptr_t h) { lv_textarea_cursor_left(xt_nui_obj(h)); }
+void xt_nui_textarea_cursor_right(uintptr_t h) { lv_textarea_cursor_right(xt_nui_obj(h)); }
+void xt_nui_textarea_cursor_up(uintptr_t h) { lv_textarea_cursor_up(xt_nui_obj(h)); }
+void xt_nui_textarea_cursor_down(uintptr_t h) { lv_textarea_cursor_down(xt_nui_obj(h)); }
 
 // 复选框:置文字
 void xt_nui_checkbox_set_text(uintptr_t h, uintptr_t text) {
@@ -1171,6 +1454,22 @@ static void xt_nui_spinbox_range_impl(lv_obj_t* o, int64_t lo, int64_t hi) {
 void xt_nui_spinbox_set_range(uintptr_t h, uintptr_t lo, uintptr_t hi) {
     xt_nui_spinbox_range_impl(xt_nui_obj(h), xt_num(lo), xt_num(hi));
 }
+// 数值框:步长/循环/数位格式
+void xt_nui_spinbox_set_step(uintptr_t h, uintptr_t step) {
+    lv_spinbox_set_step(xt_nui_obj(h), (uint32_t)xt_num(step));
+}
+uintptr_t xt_nui_spinbox_get_step(uintptr_t h) {
+    return XT_FROM_INT((int64_t)lv_spinbox_get_step(xt_nui_obj(h)));
+}
+void xt_nui_spinbox_set_rollover(uintptr_t h, uintptr_t on) {
+    lv_spinbox_set_rollover(xt_nui_obj(h), xt_truth(on) ? true : false);
+}
+uintptr_t xt_nui_spinbox_get_rollover(uintptr_t h) {
+    return lv_spinbox_get_rollover(xt_nui_obj(h)) ? 1 : 0;
+}
+void xt_nui_spinbox_set_digit_format(uintptr_t h, uintptr_t digit_count, uintptr_t sep_pos) {
+    lv_spinbox_set_digit_format(xt_nui_obj(h), (uint32_t)xt_num(digit_count), (uint32_t)xt_num(sep_pos));
+}
 
 // 文字对齐:对齐名 = "自动"/"左"/"中"/"右"
 void xt_nui_set_text_align(uintptr_t h, uintptr_t name) {
@@ -1227,39 +1526,47 @@ uintptr_t xt_nui_value_get(uintptr_t h) {
         return o ? xt_nui_register(o) : XT_FROM_INT(0);                        \
     }
 
+// 可交互控件:建之前先确保默认焦点组存在(LVGL 靠默认组自动入组),建好后挂组、允许点击获焦
+#define XT_NUI_CREATE_FOCUS(cname, fname)                                      \
+    uintptr_t fname(uintptr_t parent) {                                        \
+        (void)xt_nui_default_group();                                          \
+        lv_obj_t* o = cname(xt_nui_parent(parent));                            \
+        if (!o) return XT_FROM_INT(0);                                         \
+        xt_nui_focus_attach(o);                                                \
+        return xt_nui_register(o);                                             \
+    }
+
 // 创建按钮(父)
-XT_NUI_CREATE(lv_button_create, xt_nui_button_create)
+XT_NUI_CREATE_FOCUS(lv_button_create, xt_nui_button_create)
 // 创建文本(父):对应 label
 XT_NUI_CREATE(lv_label_create, xt_nui_label_create)
 // 创建编辑框(父):对应 textarea。加进默认焦点组并允许点击获焦(键盘输入走焦点编辑框)
 uintptr_t xt_nui_textarea_create(uintptr_t parent) {
+    (void)xt_nui_default_group();
     lv_obj_t* o = lv_textarea_create(xt_nui_parent(parent));
     if (!o) return XT_FROM_INT(0);
-    lv_group_t* g = lv_group_get_default();
-    if (!g) {
-        g = lv_group_create();
-        lv_group_set_default(g);
-    }
-    lv_group_add_obj(g, o);
-    lv_obj_set_click_focusable(o, true);
+    xt_nui_focus_attach(o);
     lv_obj_add_event_cb(o, xt_nui_ta_focus_cb, LV_EVENT_FOCUSED, NULL);
     lv_obj_add_event_cb(o, xt_nui_ta_focus_cb, LV_EVENT_DEFOCUSED, NULL);
+    // 构造函数入默认组时可能已经触发过 FOCUSED(那时回调还没挂上):补做一次获焦处理
+    lv_group_t* g = lv_group_get_default();
+    if (g && lv_group_get_focused(g) == o) xt_nui_ta_focus_apply(o);
     return xt_nui_register(o);
 }
 // 创建复选框(父)
-XT_NUI_CREATE(lv_checkbox_create, xt_nui_checkbox_create)
+XT_NUI_CREATE_FOCUS(lv_checkbox_create, xt_nui_checkbox_create)
 // 创建开关(父)
-XT_NUI_CREATE(lv_switch_create, xt_nui_switch_create)
+XT_NUI_CREATE_FOCUS(lv_switch_create, xt_nui_switch_create)
 // 创建滑块(父)
-XT_NUI_CREATE(lv_slider_create, xt_nui_slider_create)
+XT_NUI_CREATE_FOCUS(lv_slider_create, xt_nui_slider_create)
 // 创建进度条(父):对应 bar
 XT_NUI_CREATE(lv_bar_create, xt_nui_bar_create)
 // 创建圆弧(父):对应 arc
-XT_NUI_CREATE(lv_arc_create, xt_nui_arc_create)
+XT_NUI_CREATE_FOCUS(lv_arc_create, xt_nui_arc_create)
 // 创建下拉框(父)
-XT_NUI_CREATE(lv_dropdown_create, xt_nui_dropdown_create)
+XT_NUI_CREATE_FOCUS(lv_dropdown_create, xt_nui_dropdown_create)
 // 创建滚筒(父):对应 roller
-XT_NUI_CREATE(lv_roller_create, xt_nui_roller_create)
+XT_NUI_CREATE_FOCUS(lv_roller_create, xt_nui_roller_create)
 // 创建表格(父)
 XT_NUI_CREATE(lv_table_create, xt_nui_table_create)
 // 注:LVGL 9.6 把 list / win / menu 三个控件标为废弃(v10 移除,官方建议用弹性列等基础控件拼),
@@ -1268,17 +1575,12 @@ XT_NUI_CREATE(lv_table_create, xt_nui_table_create)
 XT_NUI_CREATE(lv_image_create, xt_nui_image_create)
 // 创建线条(父)
 XT_NUI_CREATE(lv_line_create, xt_nui_line_create)
-// 创建数值框(父):对应 spinbox。加进默认焦点组并允许点击获焦(与编辑框一致)
+// 创建数值框(父):对应 spinbox。加进默认焦点组并允许点击获焦(键盘输入走焦点数值框)
 uintptr_t xt_nui_spinbox_create(uintptr_t parent) {
+    (void)xt_nui_default_group();
     lv_obj_t* o = lv_spinbox_create(xt_nui_parent(parent));
     if (!o) return XT_FROM_INT(0);
-    lv_group_t* g = lv_group_get_default();
-    if (!g) {
-        g = lv_group_create();
-        lv_group_set_default(g);
-    }
-    lv_group_add_obj(g, o);
-    lv_obj_set_click_focusable(o, true);
+    xt_nui_focus_attach(o);
     return xt_nui_register(o);
 }
 // 创建键盘(父)

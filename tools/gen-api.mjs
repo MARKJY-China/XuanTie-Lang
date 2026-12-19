@@ -44,10 +44,12 @@ const CONST_PUB_RE = /^公\s+(?:设|常)\s+([^\s=]+)\s*=\s*(.*)$/
 const CLASS_RE = /^(\s*)型\s+([^\s{<（(]+)/
 const METHOD_RE = /^(\s+)(?:公\s+)?函\s+([^\s(（<]+)\s*(?:<[^>]*>)?\s*[(（]([^)）]*)[)）]/
 
+const SKIP_DIRS = new Set(['测试', 'test', 'tests', 'build', 'temp', '.git'])
 function walkXt(dir) {
   const out = []
   if (!existsSync(dir)) return out
   for (const name of readdirSync(dir)) {
+    if (SKIP_DIRS.has(name)) continue
     const p = join(dir, name)
     const st = statSync(p)
     if (st.isDirectory()) out.push(...walkXt(p))
@@ -171,6 +173,8 @@ function parseLib(libDir) {
       }
       const m = (hasPub ? t.match(FUNC_PUB_RE) : null) || (!hasPub ? t.match(FUNC_BARE_RE) : null)
       if (m) {
+        // 带点顶层函数是 NUI 信号处理函（窗口名.组件id.事件名），不属于库 API
+        if (m[1].includes('.')) continue
         const doc = parseDoc(lines, i)
         items.push({
           kind: 'func', name: m[1], paramsText: m[2].trim(),
