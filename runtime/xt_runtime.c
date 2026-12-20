@@ -946,6 +946,44 @@ XTString* xt_string_new(const char* data) {
 }
 
 /**
+ * @brief 字面量字符串缓存(M2 P0)
+ *
+ * 仅 Arena 模式缓存:编译器为每个 @str.N 生成 i64 缓存槽,首次执行创建 XTString
+ * (Arena 对象本身就是 IMMORTAL),后续返回同一对象,每个字面量只占一份。
+ * 普通 ARC 程序不走缓存——字面量必须保持正常引用计数生命周期(弱引用归零、
+ * 类字段默认值等语义依赖它),不能常驻 IMMORTAL。并发首次初始化用原子 CAS。
+ */
+XTValue xt_string_literal_len(const char* data, size_t len, int64_t* cache) {
+    if (!cache || !g_current_arena) {
+        // 普通 ARC 模式(或 C 调用):保持每次新建的旧语义
+        return (XTValue)(uintptr_t)xt_string_new_len(data, len);
+    }
+    {
+        int64_t cached = __atomic_load_n(cache, __ATOMIC_ACQUIRE);
+        if (cached != 0) {
+            XTValue v = (XTValue)(uintptr_t)cached;
+            xt_retain(v);
+            return v;
+        }
+    }
+    XTString* s = xt_string_new_len(data, len);
+    XTValue v = (XTValue)(uintptr_t)s;
+    {
+        int64_t expected = 0;
+        if (!__atomic_compare_exchange_n(cache, &expected, (int64_t)(uintptr_t)s,
+                                         0, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE)) {
+            // 另一线程先缓存:释放本次多余对象(Arena 下为空操作),返回赢家
+            xt_release(v);
+            XTValue win = (XTValue)(uintptr_t)expected;
+            xt_retain(win);
+            return win;
+        }
+        xt_retain_forever(v);
+    }
+    return v;
+}
+
+/**
  * @brief 从单个字符字节创建字符串
  */
 XTString* xt_string_from_char(char c) {

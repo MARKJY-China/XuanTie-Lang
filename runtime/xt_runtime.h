@@ -459,6 +459,9 @@ XTValue xt_func_new(void* func_ptr);
 XTString* xt_string_new(const char* data);
 /// 创建指定长度的字符串
 XTString* xt_string_new_len(const char* data, size_t len);
+/// 字面量字符串缓存(M2 P0):cache 为每个 @str.N 对应的 i64 缓存槽;
+/// 首次创建并置 IMMORTAL,后续返回同一对象(编译器生成的字符串字面量/成员键走这里)。
+XTValue xt_string_literal_len(const char* data, size_t len, int64_t* cache);
 /// Unicode 码点 → UTF-8 字符串(输入框收 获字符 码点用)
 XTValue xt_string_from_codepoint(XTValue cp_val);
 /// 从单个字符创建 XT 字符串

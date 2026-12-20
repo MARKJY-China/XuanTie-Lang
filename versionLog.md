@@ -8,6 +8,13 @@
 
 > 2026-12-18：铸造厂 IDE 已迁出至独立仓库 **https://github.com/MARKJY-China/XuanTie-Foundry**；本仓库不再包含 `ide/`（已在 `.gitignore` 排除），铸造厂版本与变更史见该仓库 `versionLog.md`。以下历史记录中涉及铸造厂/IDE 的内容仅作存档。
 
+## v1.0-rc.7-dev.8 (2026-12-21)
+
+- **M2 P0 字符串字面量运行时缓存（自举峰值 8.5GB → 1.1GB）**：M1 定位到自编译 Arena 中字符串占 90.5%（1.325 亿个），根因是每个字符串字面量与每次成员访问键都发 `xt_string_new_len`。新增 runtime `xt_string_literal_len(data, len, cache)`；XTC（`编译.xt` 字符串字面量分支与 `获取字符串对象`）与 GSC（`compiler/llvm.go`）为每个 `@str.N` 发射 `@strcache.N` 静态 i64 槽并改调缓存 helper，首次求值创建并写入、后续复用。**仅在 Arena 模式缓存**：普通 ARC 程序字面量仍每次新建，保持弱引用归零/类字段默认值等语义（初版全模式缓存导致 17/22/23 三个回归，已修正）。
+- **实测（Windows 12 核/64GB，`XT_ARENA_STATS=1` + `tools/mem_probe.ps1`）**：自编译 Arena used **8204.96MB → 833.78MB（-89.8%）**、容量 896.67MB、块数 257→27、分配 2.659 亿→1580 万、字符串 **1.325 亿→745.75 万**（new 1.2725 亿→226.18 万，concat 519.57 万基本不变）；分阶段预扫描 4511.53MB→151.82MB、代码生成 3331.80MB→571.83MB、解析 247.38MB→8.55MB。进程峰值：自编译 s4 WS **8472.1MB→1099.0MB**、Private **8520.4MB→1143.9MB**、含 clang **8985.2MB→1615.6MB**；GSC 产出的 s1 自编译 WS 1074.9MB/Private 1109.0MB/含 clang 1591.9MB；完整自举峰值约 **1.6GB**（原约 9.0GB）；最小编译 Private 71.3MB 不变。编译耗时约 17s（未变慢）。
+- **剩余与下一步**：剩余 833.78MB 中字符串对象 341.38MB + 数据 310.50MB（concat 5.20M 串约 0.5GB、new 2.26M 串约 0.18GB），非字符串对象约 30MB、其余为容器缓冲/IR（最大单笔 32.67MB）。M2 P1 成员键免分配查找、P2 拼接/容器治理继续；详见新增 `docs/编译内存优化-M2报告.md` 与更新后的 `docs/编译内存优化计划.md`；GUIDE 自举实现笔记/性能待处理表同步并盖章。
+- **验证**：自举链 GSC→s1→s4 通过，s1 md5 `FBAC23F172F28BA16DCCCA7044D8AADD`（3,096,284 B），固定点 s2=s3=s4 md5 `371F87D03820FBB01BA9EEB94C0A93BA`（4,904,051 B）；全量回归 **232/232**（含内存泄漏预检；弱引用/严格模式 17/22/23 通过）；字符流/语法/ABI/库/C ABI/中文 TEMP 门禁通过；`mem_probe` min Private 71.3MB（≤256 PASS）、self PASS；`stamp-guide` 通过。源码版本常量 `v1.0-rc.7-dev.8`。
+
 ## v1.0-rc.7-dev.3 (2026-12-21)
 
 - **M1 编译期内存观测（默认关闭，不影响产物）**：runtime 新增 `XT_ARENA_STATS=1` / `XT_ARENA_TRACE=1`，在 Arena 销毁时输出容量/已用/块数/分配次数/对象类型/大小分桶/Top 分配尺寸/字符串长度分布/new-vs-concat/内容抽样 Top；编译器新增 `xt_arena_mark` 与 12 个阶段标记（`01-init`…`12-link`）。新增 `tools/mem_probe.ps1`（min/self 场景，WS/Private/子进程峰值，`-MaxPrivateMB`/`-MaxWsMB`/JSON）与 Windows CI 最小编译内存门禁（Private ≤256MB）。详见 `docs/编译内存优化-M1报告.md`。

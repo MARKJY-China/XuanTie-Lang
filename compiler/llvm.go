@@ -259,6 +259,8 @@ func (c *LLVMCompiler) Compile() string {
 			}
 		}
 		res.WriteString(fmt.Sprintf("@%s = private unnamed_addr constant [%d x i8] c\"%s\\00\", align 1\n", alias, len(content)+1, escaped))
+		// M2 P0:字面量缓存槽(@strcache.N),首次执行由 xt_string_literal_len 创建并缓存
+		res.WriteString(fmt.Sprintf("@%s = internal global i64 0\n", c.cacheAliasFor(alias)))
 	}
 	res.WriteString("\n")
 
@@ -292,6 +294,7 @@ func (c *LLVMCompiler) Compile() string {
 	res.WriteString("declare i64 @xt_bool_new(i1)\n")
 	res.WriteString("declare i64 @xt_func_new(i8*)\n")
 	res.WriteString("declare %XTString* @xt_string_new(i8*)\n")
+	res.WriteString("declare i64 @xt_string_literal_len(i8*, i64, i64*)\n")
 	res.WriteString("declare void @xt_member_missing(i64)\n")
 	res.WriteString("declare i64 @xt_string_get_char(i64, i64)\n")
 	res.WriteString("declare i64 @xt_string_get_byte(i64, i64)\n")
@@ -482,6 +485,21 @@ func (c *LLVMCompiler) addString(content string) string {
 	alias := fmt.Sprintf("str.%d", len(c.strings))
 	c.strings[content] = alias
 	return alias
+}
+
+func (c *LLVMCompiler) cacheAliasFor(alias string) string {
+	return "strcache." + strings.TrimPrefix(alias, "str.")
+}
+
+// compileCachedStringLiteral 发射"字面量字符串缓存"加载(M2 P0):
+// 同一内容/别名的字面量只创建一次 XTString,后续返回同一 XTValue(i64)。
+func (c *LLVMCompiler) compileCachedStringLiteral(content string) (string, string) {
+	alias := c.addString(content)
+	rawReg := c.nextReg()
+	c.emit("  %s = getelementptr inbounds [%d x i8], [%d x i8]* @%s, i64 0, i64 0", rawReg, len(content)+1, len(content)+1, alias)
+	objReg := c.nextReg()
+	c.emit("  %s = call i64 @xt_string_literal_len(i8* %s, i64 %d, i64* @%s)", objReg, rawReg, len(content), c.cacheAliasFor(alias))
+	return objReg, "i64"
 }
 
 func (c *LLVMCompiler) enterScope() {
@@ -1404,14 +1422,8 @@ func (c *LLVMCompiler) compileExpression(expr ast.Expression) (string, string, s
 		c.filePath = oldPath
 		return "0", "i64", ""
 	case *ast.StringLiteral:
-		alias := c.addString(e.Value)
-		rawReg := c.nextReg()
-		c.emit("  %s = getelementptr inbounds [%d x i8], [%d x i8]* @%s, i64 0, i64 0", rawReg, len(e.Value)+1, len(e.Value)+1, alias)
-		objReg := c.nextReg()
-		c.emit("  %s = call %%XTString* @xt_string_new(i8* %s)", objReg, rawReg)
-		resReg := c.nextReg()
-		c.emit("  %s = ptrtoint %%XTString* %s to i64", resReg, objReg)
-		return resReg, "i64", ""
+		resReg, resType := c.compileCachedStringLiteral(e.Value)
+		return resReg, resType, ""
 	case *ast.Identifier:
 		if e.Value == "_" {
 			return "0", "i64", ""
@@ -1713,20 +1725,8 @@ func (c *LLVMCompiler) compileExpression(expr ast.Expression) (string, string, s
 		if ident, ok := e.Type.(*ast.Identifier); ok {
 			className = ident.Value
 		}
-		keyAlias := c.addString("__类型__")
-		keyRaw := c.nextReg()
-		c.emit("  %s = getelementptr inbounds [11 x i8], [11 x i8]* @%s, i64 0, i64 0", keyRaw, keyAlias)
-		keyObj := c.nextReg()
-		c.emit("  %s = call %%XTString* @xt_string_new(i8* %s)", keyObj, keyRaw)
-		keyXt := c.nextReg()
-		c.emit("  %s = ptrtoint %%XTString* %s to i64", keyXt, keyObj)
-		valAlias := c.addString(className)
-		valRaw := c.nextReg()
-		c.emit("  %s = getelementptr inbounds [%d x i8], [%d x i8]* @%s, i64 0, i64 0", valRaw, len(className)+1, len(className)+1, valAlias)
-		valObj := c.nextReg()
-		c.emit("  %s = call %%XTString* @xt_string_new(i8* %s)", valObj, valRaw)
-		valXt := c.nextReg()
-		c.emit("  %s = ptrtoint %%XTString* %s to i64", valXt, valObj)
+		keyXt, _ := c.compileCachedStringLiteral("__类型__")
+		valXt, _ := c.compileCachedStringLiteral(className)
 
 		c.emit("  call void @xt_dict_set(i64 %s, i64 %s, i64 %s)", reg, keyXt, valXt)
 		c.emit("  call void @xt_release(i64 %s)", keyXt)
@@ -1735,13 +1735,7 @@ func (c *LLVMCompiler) compileExpression(expr ast.Expression) (string, string, s
 		classInfo, ok := c.classes[className]
 		if ok {
 			for _, field := range classInfo.Fields {
-				fKeyAlias := c.addString(field)
-				fKeyRaw := c.nextReg()
-				c.emit("  %s = getelementptr inbounds [%d x i8], [%d x i8]* @%s, i64 0, i64 0", fKeyRaw, len(field)+1, len(field)+1, fKeyAlias)
-				fKeyObj := c.nextReg()
-				c.emit("  %s = call %%XTString* @xt_string_new(i8* %s)", fKeyObj, fKeyRaw)
-				fKeyXt := c.nextReg()
-				c.emit("  %s = ptrtoint %%XTString* %s to i64", fKeyXt, fKeyObj)
+				fKeyXt, _ := c.compileCachedStringLiteral(field)
 				c.emit("  call void @xt_dict_set(i64 %s, i64 %s, i64 0)", reg, fKeyXt)
 				c.emit("  call void @xt_release(i64 %s)", fKeyXt)
 			}
@@ -1750,13 +1744,7 @@ func (c *LLVMCompiler) compileExpression(expr ast.Expression) (string, string, s
 				if methodName == "造" {
 					continue
 				}
-				mKeyAlias := c.addString(methodName)
-				mKeyRaw := c.nextReg()
-				c.emit("  %s = getelementptr inbounds [%d x i8], [%d x i8]* @%s, i64 0, i64 0", mKeyRaw, len(methodName)+1, len(methodName)+1, mKeyAlias)
-				mKeyObj := c.nextReg()
-				c.emit("  %s = call %%XTString* @xt_string_new(i8* %s)", mKeyObj, mKeyRaw)
-				mKeyXt := c.nextReg()
-				c.emit("  %s = ptrtoint %%XTString* %s to i64", mKeyXt, mKeyObj)
+				mKeyXt, _ := c.compileCachedStringLiteral(methodName)
 
 				fRawReg := c.nextReg()
 
@@ -2096,14 +2084,7 @@ func (c *LLVMCompiler) compileExpression(expr ast.Expression) (string, string, s
 		// 空值(NULL)上调用成员方法:运行时优雅报错(与 xt_member_missing 同口径,
 		// 同解释器「不支持的成员调用」行为),不再静默返回空或解引用崩溃
 		c.emit("%s:", nullErrLabel)
-		nameAlias := c.addString(e.Member.Value)
-		nameRaw := c.nextReg()
-		c.emit("  %s = getelementptr inbounds [%d x i8], [%d x i8]* @%s, i64 0, i64 0",
-			nameRaw, len(e.Member.Value)+1, len(e.Member.Value)+1, nameAlias)
-		nameObj := c.nextReg()
-		c.emit("  %s = call %%XTString* @xt_string_new(i8* %s)", nameObj, nameRaw)
-		nameXt := c.nextReg()
-		c.emit("  %s = ptrtoint %%XTString* %s to i64", nameXt, nameObj)
+		nameXt, _ := c.compileCachedStringLiteral(e.Member.Value)
 		c.emit("  call void @xt_member_missing(i64 %s)", nameXt)
 		c.emit("  br label %%%s", mergeLabel)
 
@@ -2462,13 +2443,7 @@ func (c *LLVMCompiler) compileExpression(expr ast.Expression) (string, string, s
 			}
 
 			// Dynamic dictionary-based call
-			keyAlias := c.addString(e.Member.Value)
-			keyRaw := c.nextReg()
-			c.emit("  %s = getelementptr inbounds [%d x i8], [%d x i8]* @%s, i64 0, i64 0", keyRaw, len(e.Member.Value)+1, len(e.Member.Value)+1, keyAlias)
-			keyObj := c.nextReg()
-			c.emit("  %s = call %%XTString* @xt_string_new(i8* %s)", keyObj, keyRaw)
-			keyXt := c.nextReg()
-			c.emit("  %s = ptrtoint %%XTString* %s to i64", keyXt, keyObj)
+			keyXt, _ := c.compileCachedStringLiteral(e.Member.Value)
 
 			dynRes := c.nextReg()
 			c.emit("  %s = call i64 @xt_dict_get(i64 %s, i64 %s)", dynRes, objXt, keyXt)
@@ -2780,13 +2755,7 @@ func (c *LLVMCompiler) compileExpression(expr ast.Expression) (string, string, s
 			magicMethod = "_是_"
 		}
 		if magicMethod != "" {
-			keyAlias := c.addString(magicMethod)
-			keyRaw := c.nextReg()
-			c.emit("  %s = getelementptr inbounds [%d x i8], [%d x i8]* @%s, i64 0, i64 0", keyRaw, len(magicMethod)+1, len(magicMethod)+1, keyAlias)
-			keyObj := c.nextReg()
-			c.emit("  %s = call %%XTString* @xt_string_new(i8* %s)", keyObj, keyRaw)
-			keyXt := c.nextReg()
-			c.emit("  %s = ptrtoint %%XTString* %s to i64", keyXt, keyObj)
+			keyXt, _ := c.compileCachedStringLiteral(magicMethod)
 			objXt := c.ensureI64(leftReg, leftType)
 			funcObj := c.nextReg()
 			c.emit("  %s = call i64 @xt_dict_get(i64 %s, i64 %s)", funcObj, objXt, keyXt)
@@ -3406,13 +3375,7 @@ func (c *LLVMCompiler) compileComplexAssignStatement(s *ast.ComplexAssignStateme
 		xtVal := c.ensureI64(valReg, valType)
 		objReg, objType, _ := c.compileExpression(left.Object)
 		objXt := c.ensureI64(objReg, objType)
-		keyAlias := c.addString(left.Member.Value)
-		keyRaw := c.nextReg()
-		c.emit("  %s = getelementptr inbounds [%d x i8], [%d x i8]* @%s, i64 0, i64 0", keyRaw, len(left.Member.Value)+1, len(left.Member.Value)+1, keyAlias)
-		keyObj := c.nextReg()
-		c.emit("  %s = call %%XTString* @xt_string_new(i8* %s)", keyObj, keyRaw)
-		keyXt := c.nextReg()
-		c.emit("  %s = ptrtoint %%XTString* %s to i64", keyXt, keyObj)
+		keyXt, _ := c.compileCachedStringLiteral(left.Member.Value)
 		c.emit("  call void @xt_dict_set(i64 %s, i64 %s, i64 %s)", objXt, keyXt, xtVal)
 		c.emit("  call void @xt_release(i64 %s)", objXt)
 		c.emit("  call void @xt_release(i64 %s)", keyXt)
