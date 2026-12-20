@@ -1,4 +1,4 @@
-// NUI 界面加载与信号派发测试(离屏):加载 .xtui → 控件树/属性 → 模拟事件 → 信号处理函 → 取像素
+// NUI 界面加载与信号派发测试(离屏):加载 .nui → 控件树/属性 → 模拟事件 → 信号处理函 → 取像素
 引 "../NUI.xt" 予 NUI
 
 设 检查项 = []
@@ -17,7 +17,7 @@
 }
 
 NUI.初始化()
-设 窗 = NUI.加载界面带选项("lib/NUI/测试/界面.xtui", {"字体": "assets/HarmonyOS_Sans_SC_Regular.ttf"})
+设 窗 = NUI.加载界面带选项("lib/NUI/测试/界面.nui", {"字体": "assets/HarmonyOS_Sans_SC_Regular.ttf"})
 
 设 标 = NUI.取控件(窗, "标题1")
 设 按 = NUI.取控件(窗, "按钮1")

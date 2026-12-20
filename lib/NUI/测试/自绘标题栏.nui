@@ -1,0 +1,34 @@
+{
+  "name": "自绘窗口",
+  "title": "自绘标题栏",
+  "width": 320,
+  "height": 200,
+  "nativeTitleBar": false,
+  "titleBar": {
+    "background": "#ECECF0",
+    "titleColor": "#112233",
+    "minimizeColor": "#223344",
+    "maximizeColor": "#334455",
+    "closeColor": "#AA0000",
+    "buttonBackground": "#DDDDDD",
+    "buttonRadius": 999,
+    "topLeftRadius": 20,
+    "topRightRadius": 8
+  },
+  "interfaces": [
+    {
+      "name": "主界面",
+      "title": "自绘主页",
+      "background": "#F7F7F7",
+      "components": [
+        {
+          "id": "文本1",
+          "type": "文本",
+          "layout": { "x": 16, "y": 16, "w": 160, "h": 32 },
+          "props": { "内容": "内容区" },
+          "children": []
+        }
+      ]
+    }
+  ]
+}

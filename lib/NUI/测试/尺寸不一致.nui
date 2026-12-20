@@ -1,0 +1,20 @@
+{
+  "windows": [
+    {
+      "name": "小窗口",
+      "title": "小窗口",
+      "width": 300,
+      "height": 200,
+      "background": "#F7F7F7",
+      "components": []
+    },
+    {
+      "name": "大窗口",
+      "title": "大窗口",
+      "width": 320,
+      "height": 180,
+      "background": "#FFFFFF",
+      "components": []
+    }
+  ]
+}

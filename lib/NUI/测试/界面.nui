@@ -90,7 +90,7 @@
           "type": "进度条",
           "layout": {
             "x": 200,
-            "y": 168,
+            "y": 186,
             "w": 120,
             "h": 16
           },
@@ -100,14 +100,6 @@
           "children": []
         }
       ]
-    },
-    {
-      "name": "窗口1",
-      "title": "窗口1",
-      "width": 360,
-      "height": 240,
-      "background": "#F7F7F7",
-      "components": []
     }
   ]
 }

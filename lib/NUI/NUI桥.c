@@ -1,4 +1,4 @@
-// NUI桥.c — 玄铁 NUI 库 C 桥接层 v0.4.0
+// NUI桥.c — 玄铁 NUI 库 C 桥接层 v0.14.0
 // 将 XuanTie 的 i64 标记值与 LVGL v9.6.0 互调。
 // 对标:LVGL v9.6.0(配置见同目录 lv_conf.h;静态库 liblvgl.a 由 构建-lvgl.py 产出)
 //
@@ -31,8 +31,21 @@
 // Win32 宽字符接口前向声明(不包含 <windows.h>:日后接入 raylib 时两者冲突,见 渲染桥.c)
 typedef unsigned short XT_WCHAR;
 typedef void* XT_HANDLE;
+typedef intptr_t (__stdcall *XT_NUI_WNDPROC)(void*, unsigned int, uintptr_t, intptr_t);
 __declspec(dllimport) int __stdcall MultiByteToWideChar(unsigned int codePage, unsigned long flags,
                                                          const char* src, int srcLen, XT_WCHAR* dst, int dstLen);
+__declspec(dllimport) intptr_t __stdcall GetWindowLongPtrW(void* hwnd, int idx);
+__declspec(dllimport) intptr_t __stdcall SetWindowLongPtrW(void* hwnd, int idx, intptr_t val);
+__declspec(dllimport) intptr_t __stdcall CallWindowProcW(XT_NUI_WNDPROC fn, void* hwnd, unsigned int msg, uintptr_t wp, intptr_t lp);
+__declspec(dllimport) intptr_t __stdcall DefWindowProcW(void* hwnd, unsigned int msg, uintptr_t wp, intptr_t lp);
+__declspec(dllimport) int __stdcall SetWindowPos(void* hwnd, void* after, int x, int y, int cx, int cy, unsigned int flags);
+typedef struct XT_NUI_RECT { long left, top, right, bottom; } XT_NUI_RECT;
+__declspec(dllimport) int __stdcall GetClientRect(void* hwnd, XT_NUI_RECT* rect);
+__declspec(dllimport) int __stdcall AdjustWindowRectEx(XT_NUI_RECT* rect, unsigned long style, int menu, unsigned long exstyle);
+__declspec(dllimport) void* __stdcall LoadLibraryA(const char* name);
+__declspec(dllimport) void* __stdcall GetProcAddress(void* mod, const char* name);
+__declspec(dllimport) int __stdcall ReleaseCapture(void);
+__declspec(dllimport) intptr_t __stdcall SendMessageW(void* hwnd, unsigned int msg, uintptr_t wp, intptr_t lp);
 #endif
 
 #include "lvgl.h"
@@ -43,6 +56,9 @@ extern uintptr_t XT_IME_Hook(void);
 extern uintptr_t XT_IME_GetComp(void);
 extern uintptr_t XT_IME_Enable(uintptr_t on);
 extern void XT_SetIMEPos(uintptr_t x, uintptr_t y);
+
+// runtime/xt_runtime.c 导出:查询编译期嵌入资源表(1=命中,返回只读数据指针与字节数)
+extern int xt_embed_lookup(const char* path, const unsigned char** out_data, size_t* out_len);
 
 // ============================================================
 // 标记值
@@ -147,8 +163,18 @@ static void xt_nui_need_init(void) {
     }
 }
 
-// 读文件全部字节(宽字符路径,支持中文路径);失败返回 NULL
+// 读文件全部字节(宽字符路径,支持中文路径);优先命中编译期嵌入资源表,未命中再读磁盘;失败返回 NULL
 static unsigned char* xt_read_file(const char* u8path, size_t* out_size) {
+    // 嵌入资源优先:如 NUI.导入字体("相对路径") 打包进二进制的 TTF;返回堆副本(调用方按原逻辑释放)
+    const unsigned char* edata = NULL;
+    size_t elen = 0;
+    if (xt_embed_lookup(u8path, &edata, &elen) && edata && elen > 0) {
+        unsigned char* ebuf = (unsigned char*)malloc(elen);
+        if (!ebuf) return NULL;
+        memcpy(ebuf, edata, elen);
+        *out_size = elen;
+        return ebuf;
+    }
     FILE* f = NULL;
 #if defined(_WIN32)
     XT_WCHAR wpath[1024];
@@ -322,6 +348,193 @@ void xt_nui_save_bmp(uintptr_t path) {
 }
 
 // ============================================================
+// 窗口背景扩展:多色线性渐变 / 背景图片
+// ============================================================
+static lv_obj_t* xt_nui_obj(uintptr_t h);
+
+// 每个界面(屏幕)各自保留渐变/图片背景状态:多界面保留在返回栈里时不能互相覆盖/删除对方的背景
+#define XT_NUI_BG_MAX 64
+typedef struct {
+    lv_obj_t* owner;          // 所属屏幕/对象(NULL=空槽)
+    lv_grad_dsc_t grad;       // 供 LVGL 样式指针持有,生命周期跟随 owner
+    int grad_active;
+    int grad_angle;
+    lv_image_dsc_t img_dsc;
+    uint8_t* img_data;
+    lv_obj_t* img_obj;        // owner 的子图片控件
+} XT_NUI_BgRec;
+static XT_NUI_BgRec g_bg_recs[XT_NUI_BG_MAX];
+
+static void xt_nui_bg_on_delete(lv_event_t* e) {
+    XT_NUI_BgRec* rec = (XT_NUI_BgRec*)lv_event_get_user_data(e);
+    lv_obj_t* target = (lv_obj_t*)lv_event_get_target(e);
+    if (!rec || rec->owner != target) return;
+    // owner 删除时其 img_obj 子控件由 LVGL 一并删除;这里只释放外部像素缓冲
+    free(rec->img_data);
+    memset(rec, 0, sizeof(*rec));
+}
+
+static XT_NUI_BgRec* xt_nui_bg_get(lv_obj_t* owner) {
+    for (int i = 0; i < XT_NUI_BG_MAX; i++) {
+        if (g_bg_recs[i].owner == owner) return &g_bg_recs[i];
+    }
+    for (int i = 0; i < XT_NUI_BG_MAX; i++) {
+        if (g_bg_recs[i].owner == NULL) {
+            memset(&g_bg_recs[i], 0, sizeof(g_bg_recs[i]));
+            g_bg_recs[i].owner = owner;
+            lv_obj_add_event_cb(owner, xt_nui_bg_on_delete, LV_EVENT_DELETE, &g_bg_recs[i]);
+            return &g_bg_recs[i];
+        }
+    }
+    xt_nui_fail("界面背景记录超过上限。", "同时保留的界面过多(最多 64 个);请返回并关闭不用的界面。");
+    return NULL;
+}
+
+// 按窗口尺寸与角度重建多色线性渐变几何(start/end 向量);色标数据保留在 grad->stops 中
+static void xt_nui_bg_grad_geometry(lv_grad_dsc_t* grad, int w, int hh, int angle) {
+    if (w <= 0) w = 1;
+    if (hh <= 0) hh = 1;
+    double rad = (double)angle * 3.14159265358979323846 / 180.0;
+    double dx = cos(rad), dy = sin(rad);
+    double half = fabs(dx) * (double)w * 0.5 + fabs(dy) * (double)hh * 0.5;
+    int cx = w / 2, cy = hh / 2;
+    int sx = (int)(cx - dx * half), sy = (int)(cy - dy * half);
+    int ex = (int)(cx + dx * half), ey = (int)(cy + dy * half);
+    lv_grad_linear_init(grad, sx, sy, ex, ey, LV_GRAD_EXTEND_PAD);
+}
+
+static int xt_nui_parse_hex_span(const char* s, uint32_t* rgb, uint32_t* opa) {
+    if (!s || s[0] != '#') return 0;
+    size_t n = strlen(s);
+    if (n != 7 && n != 9) return 0;
+    for (size_t i = 1; i < n; i++) {
+        char c = s[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) return 0;
+    }
+    *rgb = (uint32_t)strtoul(s + 1, NULL, 16) & 0xFFFFFFu;
+    *opa = n == 9 ? ((uint32_t)strtoul(s + 7, NULL, 16) & 0xFFu) : 255u;
+    return 1;
+}
+
+// 设置多色线性渐变背景;spec 形如 "90|#FF0000@0,#00FF00@50,#0000FF@100"
+// 角度单位度:0=左→右,90=上→下,可任意角度;@后可省略(自动均分 0..100)
+void xt_nui_set_bg_gradient(uintptr_t h, uintptr_t spec) {
+    lv_obj_t* o = xt_nui_obj(h);
+    const char* sp = xt_cstr(spec);
+    char buf[2048];
+    strncpy(buf, sp, sizeof(buf) - 1);
+    buf[sizeof(buf) - 1] = 0;
+    char* bar = strchr(buf, '|');
+    if (!bar) xt_nui_fail("背景渐变规格无效。", "内部格式:角度|#色@位置,...");
+    *bar = 0;
+    int angle = atoi(buf);
+    lv_color_t cols[LV_GRADIENT_MAX_STOPS];
+    lv_opa_t opas[LV_GRADIENT_MAX_STOPS];
+    uint8_t fracs[LV_GRADIENT_MAX_STOPS];
+    int has_frac = 0;
+    int has_missing = 0;
+    int n = 0;
+    for (char* tok = strtok(bar + 1, ","); tok; tok = strtok(NULL, ",")) {
+        if (n >= LV_GRADIENT_MAX_STOPS) xt_nui_fail("背景渐变色标过多。", "最多 8 个色标。");
+        char* at = strchr(tok, '@');
+        int pos = -1;
+        if (at) { *at = 0; pos = atoi(at + 1); has_frac = 1; if (pos < 0) pos = 0; if (pos > 100) pos = 100; }
+        else has_missing = 1;
+        uint32_t rgb = 0, opa = 255;
+        if (!xt_nui_parse_hex_span(tok, &rgb, &opa)) xt_nui_fail("背景渐变颜色格式无效。", "应为 #RRGGBB 或 #RRGGBBAA。");
+        cols[n] = lv_color_hex(rgb);
+        opas[n] = (lv_opa_t)opa;
+        fracs[n] = pos < 0 ? 0 : (uint8_t)(pos * 255 / 100);
+        n++;
+    }
+    if (n < 2) xt_nui_fail("背景渐变至少需要 2 个颜色。", "检查 background.colors。");
+    if (has_frac && has_missing) xt_nui_fail("背景渐变的色标位置必须全部给出或全部省略。", "background.stops 数组长度必须与 colors 相同。");
+    if (!has_frac) {
+        for (int i = 0; i < n; i++) fracs[i] = (uint8_t)(255 * i / (n - 1));
+    } else {
+        for (int i = 1; i < n; i++) {
+            if (fracs[i] <= fracs[i - 1]) xt_nui_fail("背景渐变色标位置必须严格递增(0~100)。", "检查 background.stops 是否按 0→100 排列且不重复。");
+        }
+    }
+    XT_NUI_BgRec* rec = xt_nui_bg_get(o);
+    if (!rec) return;
+    memset(&rec->grad, 0, sizeof(rec->grad));
+    lv_grad_init_stops(&rec->grad, cols, opas, fracs, n);
+    int w = g_disp.w > 0 ? (int)g_disp.w : lv_obj_get_width(o);
+    int hh = g_disp.h > 0 ? (int)g_disp.h : lv_obj_get_height(o);
+    xt_nui_bg_grad_geometry(&rec->grad, w, hh, angle);
+    rec->grad_angle = angle;
+    rec->grad_active = 1;
+    lv_obj_set_style_bg_grad(o, &rec->grad, 0);
+    lv_obj_set_style_bg_grad_dir(o, LV_GRAD_DIR_LINEAR, 0);
+    lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
+}
+
+// 设置背景图片(以屏幕子图片控件铺底;fit: 拉伸/适应/覆盖/居中/平铺)
+void xt_nui_set_bg_image(uintptr_t h, uintptr_t path, uintptr_t fit) {
+    lv_obj_t* parent = xt_nui_obj(h);
+    const char* p = xt_cstr(path);
+    if (!p[0]) xt_nui_fail("背景图片路径为空。", "检查 background.image。");
+    size_t sz = 0;
+    unsigned char* raw = xt_read_file(p, &sz);
+    if (!raw || sz == 0) {
+        if (raw) free(raw);
+        xt_nui_fail("背景图片读不到文件。", "检查 background.image 路径与当前工作目录。");
+    }
+    const char* ext = strrchr(p, '.');
+    if (!ext) { free(raw); xt_nui_fail("背景图片缺少扩展名。", "支持 .png/.bmp/.jpg 等。"); }
+    Image img = LoadImageFromMemory(ext, raw, (int)sz);
+    free(raw);
+    if (!img.data) xt_nui_fail("背景图片解码失败。", "确认图片格式有效(raylib 支持 PNG/BMP/JPG 等)。");
+    ImageFormat(&img, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+    size_t nbytes = (size_t)img.width * (size_t)img.height * 4;
+    uint8_t* pixels = (uint8_t*)malloc(nbytes);
+    if (!pixels) { UnloadImage(img); xt_nui_fail("背景图片内存不足。", "缩小图片尺寸。"); }
+    // raylib R8G8B8A8 → LVGL ARGB8888 内存字节序 B,G,R,A
+    const uint8_t* srcpx = (const uint8_t*)img.data;
+    for (size_t i = 0; i < (size_t)img.width * (size_t)img.height; i++) {
+        pixels[i * 4 + 0] = srcpx[i * 4 + 2];
+        pixels[i * 4 + 1] = srcpx[i * 4 + 1];
+        pixels[i * 4 + 2] = srcpx[i * 4 + 0];
+        pixels[i * 4 + 3] = srcpx[i * 4 + 3];
+    }
+    int iw = img.width, ih = img.height;
+    UnloadImage(img);
+    XT_NUI_BgRec* rec = xt_nui_bg_get(parent);
+    if (!rec) { free(pixels); return; }
+    if (rec->img_obj) { lv_obj_delete(rec->img_obj); rec->img_obj = NULL; }
+    free(rec->img_data);
+    rec->img_data = pixels;
+    memset(&rec->img_dsc, 0, sizeof(rec->img_dsc));
+    rec->img_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+    rec->img_dsc.header.cf = LV_COLOR_FORMAT_ARGB8888;
+    rec->img_dsc.header.w = (uint32_t)iw;
+    rec->img_dsc.header.h = (uint32_t)ih;
+    rec->img_dsc.header.stride = (uint32_t)(iw * 4);
+    rec->img_dsc.data_size = (uint32_t)nbytes;
+    rec->img_dsc.data = rec->img_data;
+    int w = lv_obj_get_width(parent), hh = lv_obj_get_height(parent);
+    if (w <= 0) w = g_disp.w > 0 ? g_disp.w : iw;
+    if (hh <= 0) hh = g_disp.h > 0 ? g_disp.h : ih;
+    lv_obj_t* im = lv_image_create(parent);
+    lv_image_set_src(im, &rec->img_dsc);
+    lv_obj_set_pos(im, 0, 0);
+    lv_obj_set_size(im, w, hh);
+    const char* ft = xt_cstr(fit);
+    lv_image_align_t align = LV_IMAGE_ALIGN_COVER;
+    if (strcmp(ft, "拉伸") == 0 || strcmp(ft, "stretch") == 0) align = LV_IMAGE_ALIGN_STRETCH;
+    else if (strcmp(ft, "适应") == 0 || strcmp(ft, "contain") == 0) align = LV_IMAGE_ALIGN_CONTAIN;
+    else if (strcmp(ft, "居中") == 0 || strcmp(ft, "center") == 0) align = LV_IMAGE_ALIGN_CENTER;
+    else if (strcmp(ft, "平铺") == 0 || strcmp(ft, "tile") == 0) align = LV_IMAGE_ALIGN_TILE;
+    else if (strcmp(ft, "覆盖") == 0 || strcmp(ft, "cover") == 0) align = LV_IMAGE_ALIGN_COVER;
+    else xt_nui_fail("背景图片 fit 无效。", "可用:拉伸/适应/覆盖/居中/平铺。");
+    lv_image_set_inner_align(im, align);
+    lv_obj_remove_flag(im, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_move_to_index(im, 0);
+    rec->img_obj = im;
+}
+
+// ============================================================
 // 窗口宿主(raylib)
 // ============================================================
 // LVGL 只负责把控件画到内存帧缓冲;窗口、OpenGL 上下文、鼠标键盘事件与主循环由 raylib 充当宿主:
@@ -333,19 +546,108 @@ void xt_nui_save_bmp(uintptr_t path) {
 
 static int g_win_active = 0;
 static Texture2D g_win_tex;
+static uint32_t* g_win_upload = NULL;   // 上屏重排缓冲:R,G,B,A(raylib 纹理格式)由帧缓冲 B,G,R,A 转换而来
+// 窗口选项(.nui 窗口字段):可否移动/回车下移焦点/F1帮助/Esc关闭/保持标题条激活/关闭按钮
+static int g_win_movable = 1;
+static int g_win_enter_focus = 0;
+static int g_win_help_enabled = 0;
+static char g_win_help_path[1024] = "";
+static int g_win_keep_title = 0;
+static int g_win_close_enabled = 1;
+static int g_win_resizable = 1;
+static int g_win_controls = 7;
+static int g_win_border = 1;
+static int g_win_close_requested = 0;   // 自绘标题栏关闭按钮请求退出(由 should_close 消费)
+static void xt_nui_push_key(uint32_t k);
+static uint32_t xt_nui_unicode_to_key(uint32_t cp);
+#ifdef _WIN32
+#define XT_NUI_WM_IME_STARTCOMP 0x010D
+#define XT_NUI_WM_IME_ENDCOMP   0x010E
+#define XT_NUI_WM_IME_CHAR      0x0286
+static XT_NUI_WNDPROC g_nui_prev_proc = NULL;
+static int g_nui_subclassed = 0;
+static uint32_t g_nui_ime_high_surrogate = 0;
+static intptr_t __stdcall xt_nui_winproc(void* hwnd, unsigned int msg, uintptr_t wp, intptr_t lp) {
+    if (msg == XT_NUI_WM_IME_CHAR) {
+        // Windows IME 结果串由 DefWindowProc 逐字 SendMessage(WM_IME_CHAR) 送进窗口过程。
+        // 这里在进 GLFW/raylib 字符队列(仅 16 字符/帧,长句上屏会丢字)之前截走,直接进本桥键队列。
+        uint32_t u = (uint32_t)(wp & 0xFFFFu);
+        if (u >= 0xD800u && u <= 0xDBFFu) {
+            g_nui_ime_high_surrogate = u;
+        } else if (u >= 0xDC00u && u <= 0xDFFFu && g_nui_ime_high_surrogate) {
+            uint32_t cp = 0x10000u + ((g_nui_ime_high_surrogate - 0xD800u) << 10) + (u - 0xDC00u);
+            g_nui_ime_high_surrogate = 0;
+            xt_nui_push_key(xt_nui_unicode_to_key(cp));
+        } else {
+            g_nui_ime_high_surrogate = 0;
+            if (u != 0) xt_nui_push_key(xt_nui_unicode_to_key(u));
+        }
+        return 0;
+    }
+    if (msg == XT_NUI_WM_IME_STARTCOMP || msg == XT_NUI_WM_IME_ENDCOMP) g_nui_ime_high_surrogate = 0;
+    if (!g_win_movable && msg == 0x00A1 /* WM_NCLBUTTONDOWN */ && (int)wp == 2 /* HTCAPTION */) return 0;
+    if (g_win_keep_title && msg == 0x0086 /* WM_NCACTIVATE */) return 1;
+    if (!g_win_close_enabled && (msg == 0x0010 /* WM_CLOSE */ || (msg == 0x0112 /* WM_SYSCOMMAND */ && ((int)wp & 0xFFF0) == 0xF060 /* SC_CLOSE */))) return 0;
+    if (g_nui_prev_proc) return CallWindowProcW(g_nui_prev_proc, hwnd, msg, wp, lp);
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+static void xt_nui_install_winproc(void) {
+    void* hwnd = GetWindowHandle();
+    if (!hwnd || g_nui_subclassed) return;
+    intptr_t prev = SetWindowLongPtrW(hwnd, -4 /* GWLP_WNDPROC */, (intptr_t)xt_nui_winproc);
+    if (prev) {
+        g_nui_prev_proc = (XT_NUI_WNDPROC)prev;
+        g_nui_subclassed = 1;
+    }
+}
+#endif
+static void xt_nui_open_help(void) {
+#ifdef _WIN32
+    if (!g_win_help_enabled || !g_win_help_path[0]) return;
+    int wn = MultiByteToWideChar(65001, 0, g_win_help_path, -1, NULL, 0);
+    if (wn <= 0) return;
+    XT_WCHAR* wide = (XT_WCHAR*)malloc((size_t)wn * sizeof(XT_WCHAR));
+    if (!wide) return;
+    MultiByteToWideChar(65001, 0, g_win_help_path, -1, wide, wn);
+    void* shell = LoadLibraryA("shell32.dll");
+    if (shell) {
+        typedef intptr_t (__stdcall *XT_SHELL_EXEC)(void*, const XT_WCHAR*, const XT_WCHAR*, const XT_WCHAR*, const XT_WCHAR*, int);
+        XT_SHELL_EXEC fn = (XT_SHELL_EXEC)GetProcAddress(shell, "ShellExecuteW");
+        // ShellExecuteW(hwnd, lpOperation, lpFile, lpParameters, lpDirectory, nShowCmd):
+        // 原实现把 wide 误传到 lpOperation、lpFile 传 NULL,导致 F1 无反应
+        if (fn) fn(NULL, (const XT_WCHAR*)L"open", wide, NULL, NULL, 1 /* SW_SHOWNORMAL */);
+    }
+    free(wide);
+#endif
+}
 static lv_indev_t* g_win_mouse = NULL;
 static lv_indev_t* g_win_keypad = NULL;
-static uint32_t g_key_q[64];
+#define XT_NUI_KEYQ_CAP 512
+static uint32_t g_key_q[XT_NUI_KEYQ_CAP];
 static int g_key_head = 0, g_key_tail = 0;
+static int g_key_release_pending = 0;   // 每输出一个按键后必须先补一次松开,pressed→pressed 会被 LVGL 当作长按重复
 static lv_obj_t* g_focus_textarea = NULL;
-static char g_ime_prev[256];   // 上一帧插进编辑框的预编辑串(UTF-8)
+static char g_ime_prev[1024];   // 当前输入法预编辑串(UTF-8;只画不改编辑框内容)
 static int g_ime_x = -1, g_ime_y = -1;   // 上次设置的候选窗位置
+static char* g_ime_placeholder_saved = NULL;  // 预编辑期间暂存的占位文字
+static int g_ime_placeholder_hidden = 0;
+static int g_ime_cursor_hidden = 0;           // 预编辑期间是否隐藏了 LVGL 自带光标样式
 static float g_wheel_acc_x = 0.0f, g_wheel_acc_y = 0.0f;  // 滚轮累计(支持小数步进)
 static uintptr_t g_rclick_handle = 0;   // 右键按下时命中的控件句柄(松开在同一控件上才算右键点击)
 static int g_r_down_prev = 0;           // 上一帧右键按下状态(边缘检测)
 static uint32_t g_evt_rpress = 0, g_evt_rrelease = 0, g_evt_rclick = 0;  // 右键自定义事件码(init 时注册)
 static uintptr_t xt_nui_register(lv_obj_t* obj);
 static lv_obj_t* xt_nui_try_obj(uintptr_t h);
+
+static lv_obj_t* xt_nui_active_screen(void) {
+    if (g_disp.disp) {
+        lv_obj_t* s = lv_display_get_screen_active(g_disp.disp);
+        if (s) return s;
+    }
+    return lv_screen_active();
+}
+static lv_group_t* xt_nui_active_group(void);
+static lv_group_t* xt_nui_group_for_screen(lv_obj_t* scr, int create);
 
 // 屏幕坐标下找最深的可点击控件(与 LVGL 指针设备同一命中算法:sys → top → 活动屏幕 → bottom)
 static lv_obj_t* xt_nui_search_under(lv_point_t pt) {
@@ -405,8 +707,8 @@ static void xt_nui_apply_wheel(float wx, float wy) {
 }
 
 static void xt_nui_push_key(uint32_t k) {
-    int next = (g_key_tail + 1) % 64;
-    if (next == g_key_head) return;   // 队列满(单帧超过 63 个输入事件):丢弃新键,不破坏队列
+    int next = (g_key_tail + 1) % XT_NUI_KEYQ_CAP;
+    if (next == g_key_head) return;   // 队列满(单帧超过 511 个输入事件):丢弃新键,不破坏队列
     g_key_q[g_key_tail] = k;
     g_key_tail = next;
 }
@@ -469,11 +771,21 @@ static void xt_nui_mouse_read(lv_indev_t* indev, lv_indev_data_t* data) {
 
 static void xt_nui_keypad_read(lv_indev_t* indev, lv_indev_data_t* data) {
     (void)indev;
+    // LVGL 键设备把「按下」当作一次键入,连续 PRESSED 会被当成按住同一键的长按重复而不发送事件;
+    // 因此队列里每个键都要拆成 PRESSED → RELEASED 两次读取,才能让中文输入法一次上屏的多个字全部进入编辑框。
+    if (g_key_release_pending) {
+        data->key = 0;
+        data->state = LV_INDEV_STATE_RELEASED;
+        g_key_release_pending = 0;
+        data->continue_reading = (g_key_head != g_key_tail);
+        return;
+    }
     if (g_key_head != g_key_tail) {
         data->key = g_key_q[g_key_head];
-        g_key_head = (g_key_head + 1) % 64;
+        g_key_head = (g_key_head + 1) % XT_NUI_KEYQ_CAP;
         data->state = LV_INDEV_STATE_PRESSED;
-        data->continue_reading = (g_key_head != g_key_tail);
+        g_key_release_pending = 1;
+        data->continue_reading = true;   // 下一次读取必定补发松开
     } else {
         data->key = 0;
         data->state = LV_INDEV_STATE_RELEASED;
@@ -485,55 +797,224 @@ static uint32_t xt_nui_tick_cb(void) {
     return (uint32_t)(GetTime() * 1000.0);
 }
 
-static int xt_nui_utf8_count(const char* s) {
-    int n = 0;
-    for (const unsigned char* p = (const unsigned char*)s; *p; p++) {
-        if ((*p & 0xC0) != 0x80) n++;
-    }
-    return n;
+static char* xt_nui_str_dup(const char* s) {
+    if (!s) return NULL;
+    size_t n = strlen(s);
+    char* out = (char*)malloc(n + 1);
+    if (!out) return NULL;
+    memcpy(out, s, n + 1);
+    return out;
 }
 
-// 同步输入法预编辑串:组合串变化时,先删掉上一帧插入的字符,再插入当前组合串
+static void xt_nui_str_copy(char* dst, size_t cap, const char* src) {
+    if (!dst || cap == 0) return;
+    if (!src) { dst[0] = 0; return; }
+    size_t n = strlen(src);
+    if (n >= cap) {
+        n = cap - 1;
+        while (n > 0 && ((unsigned char)src[n] & 0xC0u) == 0x80u) n--;   // 不截断 UTF-8 续字节
+    }
+    memcpy(dst, src, n);
+    dst[n] = 0;
+}
+
+static uint32_t xt_nui_utf8_decode(const unsigned char* p, int* adv) {
+    if (!p || !p[0]) { if (adv) *adv = 0; return 0; }
+    unsigned char c = p[0];
+    if (c < 0x80) { if (adv) *adv = 1; return c; }
+    int n;
+    uint32_t cp;
+    if ((c & 0xE0u) == 0xC0u) { n = 2; cp = c & 0x1Fu; }
+    else if ((c & 0xF0u) == 0xE0u) { n = 3; cp = c & 0x0Fu; }
+    else if ((c & 0xF8u) == 0xF0u) { n = 4; cp = c & 0x07u; }
+    else { if (adv) *adv = 1; return 0xFFFDu; }
+    for (int i = 1; i < n; i++) {
+        unsigned char b = p[i];
+        if ((b & 0xC0u) != 0x80u) { if (adv) *adv = 1; return 0xFFFDu; }
+        cp = (cp << 6) | (b & 0x3Fu);
+    }
+    if (adv) *adv = n;
+    return cp;
+}
+
+// UTF-8 串按字体度量求宽(不依赖 LVGL 私有 lv_text_get_width)
+static int32_t xt_nui_text_width(const lv_font_t* font, const char* text, int32_t letter_space) {
+    if (!font || !text || !text[0]) return 0;
+    const unsigned char* p = (const unsigned char*)text;
+    int adv = 0;
+    uint32_t ch = xt_nui_utf8_decode(p, &adv);
+    int32_t w = 0;
+    int count = 0;
+    while (ch) {
+        const unsigned char* q = p + adv;
+        int adv2 = 0;
+        uint32_t next = xt_nui_utf8_decode(q, &adv2);
+        int32_t cw = lv_font_get_glyph_width(font, ch, next);
+        if (cw > 0) {
+            if (count) w += letter_space;
+            w += cw;
+            count++;
+        }
+        p = q;
+        adv = adv2;
+        ch = next;
+    }
+    return w;
+}
+
+// 编辑框光标在屏幕上的视觉位置(沿用 textarea 绘光标时的标签坐标算法)
+static void xt_nui_textarea_geom(lv_obj_t* o, int32_t* out_x, int32_t* out_y, int32_t* out_line_h) {
+    int32_t x = 0, y = 0, lh = 0;
+    if (o) {
+        lv_obj_t* label = lv_textarea_get_label(o);
+        if (label) {
+            lv_area_t lc;
+            lv_obj_get_coords(label, &lc);
+            lv_point_t lp;
+            lv_label_get_letter_pos(label, lv_textarea_get_cursor_pos(o), &lp);
+            const lv_font_t* font = lv_obj_get_style_text_font(o, LV_PART_MAIN);
+            lh = font ? lv_font_get_line_height(font) : 0;
+            if (lh <= 0) lh = lv_obj_get_height(label);
+            x = lc.x1 + lp.x;
+            y = lc.y1 + lp.y;
+        }
+    }
+    if (out_x) *out_x = x;
+    if (out_y) *out_y = y;
+    if (out_line_h) *out_line_h = lh;
+}
+
+static void xt_nui_ime_set_saved_placeholder(const char* s) {
+    char* dup = xt_nui_str_dup(s ? s : "");
+    if (!dup) return;
+    free(g_ime_placeholder_saved);
+    g_ime_placeholder_saved = dup;
+    g_ime_placeholder_hidden = 1;
+}
+
+static void xt_nui_ime_hide_placeholder(lv_obj_t* o) {
+    if (!o || g_ime_placeholder_hidden) return;
+    const char* ph = lv_textarea_get_placeholder_text(o);
+    if (!ph || !ph[0]) return;
+    char* dup = xt_nui_str_dup(ph);
+    if (!dup) return;
+    free(g_ime_placeholder_saved);
+    g_ime_placeholder_saved = dup;
+    g_ime_placeholder_hidden = 1;
+    lv_textarea_set_placeholder_text(o, "");
+}
+
+static void xt_nui_ime_restore_placeholder(lv_obj_t* o) {
+    if (!g_ime_placeholder_hidden) return;
+    char* saved = g_ime_placeholder_saved;
+    g_ime_placeholder_saved = NULL;
+    g_ime_placeholder_hidden = 0;
+    if (o) lv_textarea_set_placeholder_text(o, saved ? saved : "");
+    free(saved);
+}
+
+static void xt_nui_ime_drop_placeholder(void) {
+    free(g_ime_placeholder_saved);
+    g_ime_placeholder_saved = NULL;
+    g_ime_placeholder_hidden = 0;
+}
+
+// 预编辑期间隐藏 LVGL 自带光标(只对 PART_CURSOR 设局部 OPA=0),由绘制回调在组合串尾画光标
+static void xt_nui_ime_hide_cursor(lv_obj_t* o) {
+    if (!o || g_ime_cursor_hidden) return;
+    lv_style_value_t v;
+    v.num = LV_OPA_TRANSP;
+    lv_obj_set_local_style_prop(o, LV_STYLE_OPA, v, LV_PART_CURSOR);
+    g_ime_cursor_hidden = 1;
+}
+
+static void xt_nui_ime_show_cursor(lv_obj_t* o) {
+    if (!g_ime_cursor_hidden) return;
+    if (o) lv_obj_remove_local_style_prop(o, LV_STYLE_OPA, LV_PART_CURSOR);
+    g_ime_cursor_hidden = 0;
+}
+
+static void xt_nui_ime_clear_visuals(lv_obj_t* o, int restore_placeholder, int invalidate) {
+    g_ime_prev[0] = 0;
+    xt_nui_ime_show_cursor(o);
+    if (restore_placeholder) xt_nui_ime_restore_placeholder(o);
+    else xt_nui_ime_drop_placeholder();
+    if (invalidate && o) lv_obj_invalidate(o);
+}
+
+// 候选窗跟随编辑框内光标(含预编辑串宽度):定位点给光标行底,IME 下方预留 26px 后候选窗贴行底
+static void xt_nui_ime_update_pos(lv_obj_t* o) {
+    if (!o) return;
+    lv_obj_update_layout(o);
+    int32_t cx = 0, cy = 0, lh = 0;
+    xt_nui_textarea_geom(o, &cx, &cy, &lh);
+    const lv_font_t* font = lv_obj_get_style_text_font(o, LV_PART_MAIN);
+    int32_t lspace = lv_obj_get_style_text_letter_space(o, LV_PART_MAIN);
+    int32_t comp_w = xt_nui_text_width(font, g_ime_prev, lspace);
+    int fx = cx + comp_w;
+    int fy = cy + lh - 26;
+    if (fx < 0) fx = 0;
+    if (fy < 0) fy = 0;
+    if (fx != g_ime_x || fy != g_ime_y) {
+        g_ime_x = fx;
+        g_ime_y = fy;
+        // 渲染桥形参走玄铁标记整数 ABI(xt_ni/XT_TO_INT),C 侧必须打包成标记整数,不能传裸坐标
+        XT_SetIMEPos(XT_FROM_INT(fx), XT_FROM_INT(fy));
+    }
+}
+
+// 同步输入法预编辑串:只在编辑框内叠加绘制(不改真实内容/不触发值改变),提交结果仍走字符队列
 static void xt_nui_sync_ime(void) {
     if (!g_focus_textarea) return;
-    // 焦点编辑框位置可能因布局/滚动变化:候选窗位置跟着走
-    lv_area_t fa;
-    lv_obj_get_coords(g_focus_textarea, &fa);
-    int fx = fa.x1 + 8, fy = fa.y2 + 4;
-    if (fx != g_ime_x || fy != g_ime_y) {
-        g_ime_x = fx; g_ime_y = fy;
-        XT_SetIMEPos((uintptr_t)fx, (uintptr_t)fy);
-    }
     uintptr_t comp_obj = XT_IME_GetComp();   // 新 XTString 对象,用完要还
     const char* comp = "";
     if (IS_REAL(comp_obj) && ((XTObject*)comp_obj)->type_id == XT_TYPE_STRING) {
         XTString* cs = (XTString*)comp_obj;
         if (cs->data) comp = cs->data;
     }
-    if (strcmp(comp, g_ime_prev) != 0) {
-        int oldn = xt_nui_utf8_count(g_ime_prev);
-        for (int i = 0; i < oldn; i++) lv_textarea_delete_char(g_focus_textarea);
-        if (comp[0]) lv_textarea_add_text(g_focus_textarea, comp);
-        size_t len = strlen(comp);
-        if (len >= sizeof(g_ime_prev)) len = sizeof(g_ime_prev) - 1;
-        memcpy(g_ime_prev, comp, len);
-        g_ime_prev[len] = 0;
-    }
+    char next_comp[sizeof(g_ime_prev)];
+    xt_nui_str_copy(next_comp, sizeof(next_comp), comp);
     if (IS_REAL(comp_obj)) xt_release(comp_obj);
+    if (strcmp(next_comp, g_ime_prev) != 0) {
+        memcpy(g_ime_prev, next_comp, sizeof(g_ime_prev));
+        if (g_ime_prev[0]) {
+            xt_nui_ime_hide_cursor(g_focus_textarea);
+        } else {
+            xt_nui_ime_show_cursor(g_focus_textarea);
+            xt_nui_ime_restore_placeholder(g_focus_textarea);
+        }
+        lv_obj_invalidate(g_focus_textarea);
+    }
+    if (g_ime_prev[0]) {
+        xt_nui_ime_hide_cursor(g_focus_textarea);
+        const char* txt = lv_textarea_get_text(g_focus_textarea);
+        if (!txt || !txt[0]) xt_nui_ime_hide_placeholder(g_focus_textarea);
+    }
+    xt_nui_ime_update_pos(g_focus_textarea);
 }
 
-// 编辑框获焦:打开输入法并把候选窗定位到编辑框下方
-static void xt_nui_ta_focus_apply(lv_obj_t* o) {
+// 编辑框获得焦点/失去焦点时切换 IME 上下文;候选窗位置实时定位到光标。
+// force=1 用于切换界面回到已保留屏幕时恢复该屏焦点编辑框;普通 FOCUSED 只接受当前活动屏幕,
+// 避免构建未显示的新屏幕时控件自动获焦提前抢走 IME。
+static void xt_nui_ta_focus_apply_ex(lv_obj_t* o, int force) {
+    if (!o) return;
+    if (!force && lv_obj_get_screen(o) != xt_nui_active_screen()) return;
+    if (g_focus_textarea && g_focus_textarea != o) {
+        xt_nui_ime_clear_visuals(g_focus_textarea, 1, 1);
+        g_ime_prev[0] = 0;
+    }
     g_focus_textarea = o;
-    XT_IME_Enable(1);
-    lv_area_t a;
-    lv_obj_get_coords(o, &a);
-    int fx = a.x1 + 8, fy = a.y2 + 4;
-    g_ime_x = fx; g_ime_y = fy;
-    XT_SetIMEPos((uintptr_t)fx, (uintptr_t)fy);
+    // 渲染桥按玄铁 ABI 解析布尔/整数,必须传标记整数(裸 1 会被 XT_TO_INT 解成 0)
+    XT_IME_Enable(XT_FROM_INT(1));
+    g_ime_x = -1;
+    g_ime_y = -1;
+    xt_nui_ime_update_pos(o);
+    lv_obj_invalidate(o);
+}
+static void xt_nui_ta_focus_apply(lv_obj_t* o) {
+    xt_nui_ta_focus_apply_ex(o, 0);
 }
 
-// 编辑框焦点事件:获焦打开输入法并定位候选窗;失焦关闭输入法并清预编辑记录
 static void xt_nui_ta_focus_cb(lv_event_t* e) {
     lv_obj_t* o = (lv_obj_t*)lv_event_get_target(e);
     lv_event_code_t code = lv_event_get_code(e);
@@ -541,9 +1022,106 @@ static void xt_nui_ta_focus_cb(lv_event_t* e) {
         xt_nui_ta_focus_apply(o);
     } else if (code == LV_EVENT_DEFOCUSED) {
         if (g_focus_textarea == o) {
+            xt_nui_ime_clear_visuals(o, 1, 1);
             g_focus_textarea = NULL;
-            g_ime_prev[0] = 0;
-            XT_IME_Enable(0);
+            g_ime_x = -1;
+            g_ime_y = -1;
+#ifdef _WIN32
+            g_nui_ime_high_surrogate = 0;
+#endif
+            XT_IME_Enable(XT_FROM_INT(0));
+        }
+    } else if (code == LV_EVENT_DELETE) {
+        if (g_focus_textarea == o) {
+            xt_nui_ime_clear_visuals(o, 0, 0);
+            g_focus_textarea = NULL;
+            g_ime_x = -1;
+            g_ime_y = -1;
+#ifdef _WIN32
+            g_nui_ime_high_surrogate = 0;
+#endif
+            XT_IME_Enable(XT_FROM_INT(0));
+        }
+    }
+}
+
+static int xt_nui_area_intersect(lv_area_t* out, const lv_area_t* a, const lv_area_t* b) {
+    lv_area_t r;
+    r.x1 = a->x1 > b->x1 ? a->x1 : b->x1;
+    r.y1 = a->y1 > b->y1 ? a->y1 : b->y1;
+    r.x2 = a->x2 < b->x2 ? a->x2 : b->x2;
+    r.y2 = a->y2 < b->y2 ? a->y2 : b->y2;
+    if (r.x1 > r.x2 || r.y1 > r.y2) return 0;
+    *out = r;
+    return 1;
+}
+
+// 预编辑串叠加绘制(编辑框 DRAW_POST 回调,位于 LVGL 原生光标之后):
+// 按光标位置画组合串+下划线,末尾画光标;背景为纯色时先盖掉下层原文字,避免重叠。
+static void xt_nui_ta_draw_comp_cb(lv_event_t* e) {
+    lv_obj_t* o = (lv_obj_t*)lv_event_get_target(e);
+    if (o != g_focus_textarea || !g_ime_prev[0]) return;
+    lv_layer_t* layer = lv_event_get_layer(e);
+    lv_obj_t* label = lv_textarea_get_label(o);
+    if (!layer || !label) return;
+    const lv_font_t* font = lv_obj_get_style_text_font(o, LV_PART_MAIN);
+    if (!font) return;
+    lv_area_t lc;
+    lv_obj_get_coords(label, &lc);
+    lv_point_t lp;
+    lv_label_get_letter_pos(label, lv_textarea_get_cursor_pos(o), &lp);
+    int32_t line_h = lv_font_get_line_height(font);
+    int32_t lspace = lv_obj_get_style_text_letter_space(o, LV_PART_MAIN);
+    int32_t w = xt_nui_text_width(font, g_ime_prev, lspace);
+    int32_t x = lc.x1 + lp.x;
+    int32_t y = lc.y1 + lp.y;
+    lv_area_t area = { x, y, x + (w > 0 ? w - 1 : 0), y + line_h - 1 };
+    lv_area_t content;
+    lv_obj_get_content_coords(o, &content);
+    lv_area_t patch;
+    if (w > 0 && xt_nui_area_intersect(&patch, &area, &content)) {
+        lv_opa_t bg_opa = lv_obj_get_style_bg_opa(o, LV_PART_MAIN);
+        if (bg_opa > LV_OPA_MIN
+            && lv_obj_get_style_bg_grad_dir(o, LV_PART_MAIN) == LV_GRAD_DIR_NONE
+            && lv_obj_get_style_bg_image_src(o, LV_PART_MAIN) == NULL) {
+            lv_draw_rect_dsc_t bg;
+            lv_draw_rect_dsc_init(&bg);
+            bg.base.layer = layer;
+            bg.bg_opa = bg_opa;
+            bg.bg_color = lv_obj_get_style_bg_color(o, LV_PART_MAIN);
+            bg.border_opa = LV_OPA_TRANSP;
+            bg.outline_opa = LV_OPA_TRANSP;
+            bg.shadow_opa = LV_OPA_TRANSP;
+            bg.bg_image_opa = LV_OPA_TRANSP;
+            bg.radius = 0;
+            lv_draw_rect(layer, &bg, &patch);
+        }
+        lv_draw_label_dsc_t dsc;
+        lv_draw_label_dsc_init(&dsc);
+        dsc.base.layer = layer;
+        lv_obj_init_draw_label_dsc(o, LV_PART_MAIN, &dsc);
+        dsc.text = g_ime_prev;
+        dsc.text_local = false;
+        dsc.align = LV_TEXT_ALIGN_LEFT;
+        dsc.decor |= LV_TEXT_DECOR_UNDERLINE;
+        dsc.flag |= LV_TEXT_FLAG_EXPAND;
+        lv_draw_label(layer, &dsc, &area);
+        if ((lv_tick_get() / 500u) % 2u == 0u) {
+            lv_area_t ca = { x + w, y, x + w + 1, y + line_h - 1 };
+            lv_area_t cap;
+            if (xt_nui_area_intersect(&cap, &ca, &content)) {
+                lv_draw_rect_dsc_t cd;
+                lv_draw_rect_dsc_init(&cd);
+                cd.base.layer = layer;
+                cd.bg_opa = LV_OPA_COVER;
+                cd.bg_color = lv_obj_get_style_text_color(o, LV_PART_MAIN);
+                cd.border_opa = LV_OPA_TRANSP;
+                cd.outline_opa = LV_OPA_TRANSP;
+                cd.shadow_opa = LV_OPA_TRANSP;
+                cd.bg_image_opa = LV_OPA_TRANSP;
+                cd.radius = 0;
+                lv_draw_rect(layer, &cd, &cap);
+            }
         }
     }
 }
@@ -558,26 +1136,34 @@ uintptr_t xt_nui_window_create(uintptr_t w, uintptr_t h, uintptr_t title) {
     if (wi <= 0 || hi <= 0 || wi > 16384 || hi > 16384) {
         xt_nui_fail("创建窗口 的宽、高必须是 1~16384 的正整数。", "检查传入的宽高。");
     }
-    SetConfigFlags(FLAG_MSAA_4X_HINT);
+    SetConfigFlags(FLAG_MSAA_4X_HINT | FLAG_VSYNC_HINT);
     InitWindow((int)wi, (int)hi, xt_cstr(title));
     if (!IsWindowReady()) {
         xt_nui_fail("创建窗口 失败:窗口未能初始化。", "检查桌面图形环境(OpenGL)。");
     }
     SetExitKey(0);       // ESC 留给界面控件用,不直接退出程序;关闭靠窗口按钮或 NUI.关闭窗口()
-    SetTargetFPS(60);
+    SetTargetFPS(120);   // LVGL 刷新周期 15ms(~66fps);主循环上限 120 允许高刷屏超过 60fps
     size_t bytes = (size_t)wi * (size_t)hi * 4;
     uint32_t* pixels = (uint32_t*)calloc(bytes, 1);
     if (!pixels) {
         CloseWindow();
         xt_nui_fail("创建窗口 分配帧缓冲失败。", "减小窗口尺寸。");
     }
+    uint32_t* upload = (uint32_t*)calloc(bytes, 1);
+    if (!upload) {
+        free(pixels);
+        CloseWindow();
+        xt_nui_fail("创建窗口 分配上屏缓冲失败。", "减小窗口尺寸。");
+    }
     lv_display_t* disp = lv_display_create((int32_t)wi, (int32_t)hi);
     if (!disp) {
+        free(upload);
         free(pixels);
         CloseWindow();
         xt_nui_fail("创建窗口 创建显示失败。", "LVGL 未能创建显示对象。");
     }
-    // raylib 纹理按 RGBA 字节序读:用 ARGB8888,LVGL 绘制时把 alpha 写为不透明/半透明
+    // LVGL ARGB8888 在内存中的字节序是 B,G,R,A(小端 0xAARRGGBB),而 raylib 纹理要求 R,G,B,A;
+    // 上屏前必须经 g_win_upload 做 R/B 通道交换,否则橙色显示成蓝色、主题蓝显示成橙色。
     lv_display_set_color_format(disp, LV_COLOR_FORMAT_ARGB8888);
     lv_display_set_buffers(disp, pixels, NULL, (uint32_t)bytes, LV_DISPLAY_RENDER_MODE_DIRECT);
     lv_display_set_flush_cb(disp, xt_nui_flush);
@@ -587,10 +1173,11 @@ uintptr_t xt_nui_window_create(uintptr_t w, uintptr_t h, uintptr_t title) {
     g_disp.w = (int32_t)wi;
     g_disp.h = (int32_t)hi;
     g_disp.windowed = 1;
+    g_win_upload = upload;
 
     Image img;
     memset(&img, 0, sizeof(img));
-    img.data = pixels;
+    img.data = g_win_upload;
     img.width = (int)wi;
     img.height = (int)hi;
     img.mipmaps = 1;
@@ -598,6 +1185,8 @@ uintptr_t xt_nui_window_create(uintptr_t w, uintptr_t h, uintptr_t title) {
     g_win_tex = LoadTextureFromImage(img);
     if (g_win_tex.id == 0) {
         free(pixels);
+        free(upload);
+        g_win_upload = NULL;
         CloseWindow();
         xt_nui_fail("创建窗口 创建纹理失败。", "显存不足或图形环境异常。");
     }
@@ -619,24 +1208,286 @@ uintptr_t xt_nui_window_create(uintptr_t w, uintptr_t h, uintptr_t title) {
     lv_tick_set_cb(xt_nui_tick_cb);
     g_key_head = 0;
     g_key_tail = 0;
+    g_key_release_pending = 0;
     g_focus_textarea = NULL;
     g_ime_prev[0] = 0;
     g_ime_x = -1;
     g_ime_y = -1;
+    xt_nui_ime_drop_placeholder();
+    g_ime_cursor_hidden = 0;
+#ifdef _WIN32
+    g_nui_ime_high_surrogate = 0;
+    g_nui_prev_proc = NULL;
+    g_nui_subclassed = 0;
+#endif
     g_wheel_acc_x = 0.0f;
     g_wheel_acc_y = 0.0f;
     g_rclick_handle = 0;
     g_r_down_prev = 0;
+    g_win_movable = 1;
+    g_win_enter_focus = 0;
+    g_win_help_enabled = 0;
+    g_win_help_path[0] = 0;
+    g_win_keep_title = 0;
+    g_win_close_enabled = 1;
+    g_win_resizable = 1;
+    g_win_controls = 7;
+    g_win_border = 1;
+    g_win_close_requested = 0;
     XT_IME_Hook();      // Win32:子类化窗口过程截组合串;其它平台空操作
-    XT_IME_Enable(0);   // 默认关输入法,编辑框获焦时再开
+#ifdef _WIN32
+    xt_nui_install_winproc();   // 在 IME 钩子之上再接管 WM_IME_CHAR(长句上屏不限 16 字符)及窗口选项消息
+#endif
+    XT_IME_Enable(XT_FROM_INT(0));   // 默认关输入法,编辑框获焦时再开
     g_win_active = 1;
     return XT_FROM_INT(1);
+}
+
+#ifdef _WIN32
+// 按当前窗口选项重设 Win32 样式(thickframe 仅可调整大小时启用;最大化按钮需可调整大小)。
+// 切换样式会改变边框厚度/客户区大小:先记住当前客户区,切完按新样式反算外框尺寸保持客户区不变,
+// 否则开了 resizable 后客户区变小、内容看似"没溢出"也会出滚动条。
+static void xt_nui_apply_window_style(void) {
+    void* hwnd = GetWindowHandle();
+    if (!hwnd) return;
+    XT_NUI_RECT cr = {0, 0, 0, 0};
+    int have_client = GetClientRect(hwnd, &cr);
+    int cw = cr.right - cr.left, ch = cr.bottom - cr.top;
+    intptr_t ex = GetWindowLongPtrW(hwnd, -20 /* GWL_EXSTYLE */);
+    intptr_t style = GetWindowLongPtrW(hwnd, -16 /* GWL_STYLE */);
+    const intptr_t WS_CAPTION = 0x00C00000L, WS_SYSMENU = 0x00080000L, WS_THICKFRAME = 0x00040000L;
+    const intptr_t WS_MAXBOX = 0x00010000L, WS_MINBOX = 0x00020000L;
+    if (!g_win_border) {
+        style &= ~(WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MAXBOX | WS_MINBOX);
+    } else {
+        style |= (WS_CAPTION | WS_SYSMENU);
+        if (g_win_resizable) style |= WS_THICKFRAME; else style &= ~WS_THICKFRAME;
+        if ((g_win_controls & 1) && g_win_resizable) style |= WS_MAXBOX; else style &= ~WS_MAXBOX;
+        if (g_win_controls & 2) style |= WS_MINBOX; else style &= ~WS_MINBOX;
+    }
+    SetWindowLongPtrW(hwnd, -16, style);
+    if (have_client && cw > 0 && ch > 0) {
+        XT_NUI_RECT wr = {0, 0, cw, ch};
+        if (AdjustWindowRectEx(&wr, (unsigned long)style, 0, (unsigned long)ex)) {
+            SetWindowPos(hwnd, NULL, 0, 0, wr.right - wr.left, wr.bottom - wr.top,
+                         0x0002 | 0x0004 | 0x0010 | 0x0020 /* NOMOVE|NOZORDER|NOACTIVATE|FRAMECHANGED */);
+            return;
+        }
+    }
+    SetWindowPos(hwnd, NULL, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0020 /* NOSIZE|NOMOVE|NOACTIVATE|FRAMECHANGED */);
+}
+#endif
+
+// 窗口可调整大小开关(创建窗口后、应用选项前调用;默认允许)
+void xt_nui_window_set_resizable(uintptr_t on) {
+    g_win_resizable = xt_truth(on) ? 1 : 0;
+    if (!g_win_active) return;
+#ifdef _WIN32
+    xt_nui_apply_window_style();
+#else
+    if (g_win_resizable) SetWindowState(FLAG_WINDOW_RESIZABLE);
+    else ClearWindowState(FLAG_WINDOW_RESIZABLE);
+#endif
+}
+
+// 应用窗口选项(创建窗口后调用):movable/enter_focus/esc_closes/show_taskbar/topmost/
+// keep_title_active/controls(1=最大化 2=最小化 4=关闭)/border
+void xt_nui_window_apply_flags(uintptr_t movable, uintptr_t enter_focus, uintptr_t esc_closes,
+                               uintptr_t show_taskbar, uintptr_t topmost, uintptr_t keep_title_active,
+                               uintptr_t controls, uintptr_t border) {
+    if (!g_win_active) return;
+    g_win_movable = xt_truth(movable);
+    g_win_enter_focus = xt_truth(enter_focus);
+    g_win_keep_title = xt_truth(keep_title_active);
+    g_win_controls = (int)xt_num(controls);
+    g_win_border = xt_truth(border) ? 1 : 0;
+    g_win_close_enabled = (g_win_controls & 4) ? 1 : 0;
+    SetExitKey(xt_truth(esc_closes) ? KEY_ESCAPE : 0);
+#ifdef _WIN32
+    void* hwnd = GetWindowHandle();
+    if (!hwnd) return;
+    xt_nui_apply_window_style();
+    intptr_t ex = GetWindowLongPtrW(hwnd, -20 /* GWL_EXSTYLE */);
+    const intptr_t WS_EX_TOOLWINDOW = 0x00000080L, WS_EX_APPWINDOW = 0x00040000L;
+    if (xt_truth(show_taskbar)) ex = (ex & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW;
+    else ex = (ex | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW;
+    SetWindowLongPtrW(hwnd, -20, ex);
+    SetWindowPos(hwnd, xt_truth(topmost) ? (void*)(intptr_t)-1 : (void*)(intptr_t)-2,
+                 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0020 /* NOSIZE|NOMOVE|NOACTIVATE|FRAMECHANGED */);
+    xt_nui_install_winproc();
+#else
+    if (xt_truth(topmost)) SetWindowState(FLAG_WINDOW_TOPMOST); else ClearWindowState(FLAG_WINDOW_TOPMOST);
+    if (g_win_border) ClearWindowState(FLAG_WINDOW_UNDECORATED); else SetWindowState(FLAG_WINDOW_UNDECORATED);
+    if (g_win_resizable) SetWindowState(FLAG_WINDOW_RESIZABLE); else ClearWindowState(FLAG_WINDOW_RESIZABLE);
+#endif
+}
+
+// 设置窗口位置/初始状态:"通常"/"居中"/"最小化"/"最大化"
+void xt_nui_window_set_position(uintptr_t name, uintptr_t w, uintptr_t h) {
+    if (!g_win_active) return;
+    const char* p = xt_cstr(name);
+    int wi = (int)xt_num(w), hi = (int)xt_num(h);
+    if (strcmp(p, "通常") == 0) return;
+    if (strcmp(p, "居中") == 0) {
+        int mon = GetCurrentMonitor();
+        int mw = GetMonitorWidth(mon), mh = GetMonitorHeight(mon);
+        SetWindowPosition((mw - wi) / 2, (mh - hi) / 2);
+    } else if (strcmp(p, "最小化") == 0) {
+        MinimizeWindow();
+    } else if (strcmp(p, "最大化") == 0) {
+        MaximizeWindow();
+    } else {
+        xt_nui_fail("窗口 position 无效。", "可用:通常/居中/最小化/最大化。");
+    }
+}
+
+// 设置窗口图标(文件路径,支持 PNG/BMP 等 raylib 可解码格式;UTF-8 路径)
+void xt_nui_window_set_icon(uintptr_t path) {
+    if (!g_win_active) return;
+    const char* p = xt_cstr(path);
+    if (!p[0]) return;
+    size_t sz = 0;
+    unsigned char* data = xt_read_file(p, &sz);
+    if (!data || sz == 0) {
+        if (data) free(data);
+        xt_nui_fail("窗口图标读不到文件。", "检查 icon 路径与图片文件是否存在。");
+    }
+    const char* ext = strrchr(p, '.');
+    if (!ext) {
+        free(data);
+        xt_nui_fail("窗口图标文件缺少扩展名。", "支持 .png/.bmp/.jpg 等 raylib 可解码格式。");
+    }
+    Image img = LoadImageFromMemory(ext, data, (int)sz);
+    free(data);
+    if (!img.data) xt_nui_fail("窗口图标加载失败。", "确认图片格式有效(raylib 支持 PNG/BMP/JPG 等)。");
+    ImageFormat(&img, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+    SetWindowIcon(img);
+    UnloadImage(img);
+}
+
+// 设置 F1 帮助目标(路径或 URL;空串关闭)
+void xt_nui_window_set_help(uintptr_t path) {
+    const char* p = xt_cstr(path);
+    if (!p[0]) { g_win_help_enabled = 0; g_win_help_path[0] = 0; return; }
+    size_t n = strlen(p);
+    if (n >= sizeof(g_win_help_path)) n = sizeof(g_win_help_path) - 1;
+    memcpy(g_win_help_path, p, n);
+    g_win_help_path[n] = 0;
+    g_win_help_enabled = 1;
+}
+
+// 设置当前窗口标题(纯界面切换时复用同一系统窗口,按目标界面标题更新)
+void xt_nui_window_set_title(uintptr_t title) {
+    if (!g_win_active) return;
+    SetWindowTitle(xt_cstr(title));
+}
+
+// 自绘标题栏:最小化
+void xt_nui_window_minimize(void) {
+    if (!g_win_active) return;
+    MinimizeWindow();
+}
+
+// 自绘标题栏:最大化/还原切换
+void xt_nui_window_toggle_maximize(void) {
+    if (!g_win_active) return;
+    if (IsWindowMaximized()) RestoreWindow();
+    else MaximizeWindow();
+}
+
+// 自绘标题栏:请求关闭(与控制按钮开关联动;由 运行/窗口应关闭? 走正常关闭流程)
+void xt_nui_window_request_close(void) {
+    if (!g_win_active) return;
+    if ((g_win_controls & 4) == 0) return;
+    g_win_close_requested = 1;
+}
+
+// 自绘标题栏:按住标题栏拖动窗口(受 movable 开关约束)
+void xt_nui_window_drag(void) {
+    if (!g_win_active || !g_win_movable) return;
+#ifdef _WIN32
+    void* hwnd = GetWindowHandle();
+    if (!hwnd) return;
+    ReleaseCapture();
+    SendMessageW(hwnd, 0x00A1 /* WM_NCLBUTTONDOWN */, 0x0002 /* HTCAPTION */, 0);
+#endif
 }
 
 // 窗口应关闭?() → 布尔:用户点了关闭按钮(或系统请求退出)时为真
 uintptr_t xt_nui_window_should_close(void) {
     if (!g_win_active) return 1;
+    if (g_win_close_requested) return 1;
     return WindowShouldClose() ? 1 : 0;
+}
+
+// 帧缓冲(B,G,R,A) → raylib 纹理(R,G,B,A);保持 g_disp.pixels 原样供 取像素/保存位图 使用
+static void xt_nui_frame_to_rgba(const uint32_t* src, uint32_t* dst, size_t count) {
+    uint8_t* out = (uint8_t*)dst;
+    for (size_t i = 0; i < count; i++) {
+        uint32_t p = src[i];
+        out[i * 4 + 0] = (uint8_t)((p >> 16) & 0xFFu);   // R
+        out[i * 4 + 1] = (uint8_t)((p >> 8) & 0xFFu);    // G
+        out[i * 4 + 2] = (uint8_t)(p & 0xFFu);           // B
+        out[i * 4 + 3] = (uint8_t)((p >> 24) & 0xFFu);   // A
+    }
+}
+
+// 窗口被拖动边缘/最大化/还原后同步帧缓冲、LVGL 显示分辨率与背景
+static void xt_nui_window_sync_size(void) {
+    if (!g_win_active || !g_disp.disp) return;
+    int sw = GetScreenWidth();
+    int sh = GetScreenHeight();
+    if (sw <= 0 || sh <= 0) return;
+    if (sw == (int)g_disp.w && sh == (int)g_disp.h) return;
+    if (sw > 16384) sw = 16384;
+    if (sh > 16384) sh = 16384;
+    size_t bytes = (size_t)sw * (size_t)sh * 4;
+    uint32_t* pixels = (uint32_t*)calloc(bytes, 1);
+    uint32_t* upload = (uint32_t*)calloc(bytes, 1);
+    if (!pixels || !upload) {
+        free(pixels);
+        free(upload);
+        return;
+    }
+    uint32_t* old_pixels = g_disp.pixels;
+    uint32_t* old_upload = g_win_upload;
+    g_disp.pixels = pixels;
+    g_disp.w = (int32_t)sw;
+    g_disp.h = (int32_t)sh;
+    g_win_upload = upload;
+    lv_display_set_resolution(g_disp.disp, (int32_t)sw, (int32_t)sh);
+    lv_display_set_buffers(g_disp.disp, pixels, NULL, (uint32_t)bytes, LV_DISPLAY_RENDER_MODE_DIRECT);
+    Image img;
+    memset(&img, 0, sizeof(img));
+    img.data = upload;
+    img.width = sw;
+    img.height = sh;
+    img.mipmaps = 1;
+    img.format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8;
+    Texture2D nt = LoadTextureFromImage(img);
+    if (nt.id != 0) {
+        if (g_win_tex.id != 0) UnloadTexture(g_win_tex);
+        g_win_tex = nt;
+    }
+    free(old_pixels);
+    free(old_upload);
+    for (int i = 0; i < XT_NUI_BG_MAX; i++) {
+        XT_NUI_BgRec* rec = &g_bg_recs[i];
+        if (!rec->owner) continue;
+        if (rec->grad_active) {
+            xt_nui_bg_grad_geometry(&rec->grad, sw, sh, rec->grad_angle);
+            lv_obj_set_style_bg_grad(rec->owner, &rec->grad, 0);
+            lv_obj_invalidate(rec->owner);
+        }
+        if (rec->img_obj) {
+            lv_obj_set_size(rec->img_obj, sw, sh);
+            lv_obj_invalidate(rec->img_obj);
+        }
+    }
+    lv_obj_t* scr = lv_display_get_screen_active(g_disp.disp);
+    if (scr) lv_obj_invalidate(scr);
+    lv_refr_now(g_disp.disp);
+    g_disp.dirty = 1;
 }
 
 // 推一帧():推进 LVGL 定时器并画一帧、交换缓冲、泵输入事件
@@ -644,12 +1495,14 @@ void xt_nui_window_frame(void) {
     if (!g_win_active) {
         xt_nui_fail("窗口尚未创建。", "请先调用 NUI.创建窗口 或 NUI.加载界面(路径, {\"窗口\": 真})。");
     }
+    xt_nui_window_sync_size();
     xt_nui_sync_ime();
     lv_timer_handler();
     BeginDrawing();
     ClearBackground(BLACK);
     if (g_disp.dirty) {
-        UpdateTexture(g_win_tex, g_disp.pixels);
+        xt_nui_frame_to_rgba(g_disp.pixels, g_win_upload, (size_t)g_disp.w * (size_t)g_disp.h);
+        UpdateTexture(g_win_tex, g_win_upload);
         g_disp.dirty = 0;
     }
     Rectangle src = { 0.0f, 0.0f, (float)g_disp.w, (float)g_disp.h };
@@ -661,6 +1514,12 @@ void xt_nui_window_frame(void) {
     while ((c = GetCharPressed()) != 0) xt_nui_push_key(xt_nui_unicode_to_key((uint32_t)c));
     int k;
     while ((k = GetKeyPressed()) != 0) {
+        if (k == KEY_F1 && g_win_help_enabled) { xt_nui_open_help(); continue; }
+        if (k == KEY_ENTER && g_win_enter_focus) {
+            lv_group_t* grp = xt_nui_active_group();
+            if (grp) lv_group_focus_next(grp);
+            continue;
+        }
         uint32_t lk = xt_nui_map_key(k);
         if (lk != 0) xt_nui_push_key(lk);
     }
@@ -692,16 +1551,57 @@ void xt_nui_window_frame(void) {
     g_r_down_prev = r_down;
 }
 
-// 关闭窗口():卸载纹理并关窗口(幂等)
+// 释放当前 LVGL 显示/帧缓冲(关闭窗口或切换窗口时调用);之后可重新创建显示/窗口
+static void xt_nui_display_destroy_internal(void) {
+    lv_display_t* disp = g_disp.disp;
+    uint32_t* pixels = g_disp.pixels;
+    memset(&g_disp, 0, sizeof(g_disp));
+    if (disp) lv_display_delete(disp);
+    if (pixels) free(pixels);
+}
+
+// 销毁离屏显示(切换窗口时清理旧窗口/离屏实例);真实窗口由 xt_nui_window_close 处理
+void xt_nui_display_destroy(void) {
+    if (g_win_active) return;
+    xt_nui_display_destroy_internal();
+}
+
+// 关闭窗口():卸载纹理、清理显示并关窗口(幂等)
 void xt_nui_window_close(void) {
     if (!g_win_active) return;
     g_win_active = 0;
+    g_win_close_requested = 0;
+    g_key_head = 0;
+    g_key_tail = 0;
+    g_key_release_pending = 0;
+    if (g_focus_textarea) {
+        xt_nui_ime_clear_visuals(g_focus_textarea, 1, 0);
+        g_focus_textarea = NULL;
+    } else {
+        xt_nui_ime_drop_placeholder();
+    }
+    g_ime_cursor_hidden = 0;
+    g_ime_x = -1;
+    g_ime_y = -1;
+    XT_IME_Enable(XT_FROM_INT(0));
     g_rclick_handle = 0;
     g_r_down_prev = 0;
     if (g_win_tex.id != 0) {
         UnloadTexture(g_win_tex);
         g_win_tex.id = 0;
     }
+    free(g_win_upload);
+    g_win_upload = NULL;
+    xt_nui_display_destroy_internal();
+#ifdef _WIN32
+    g_nui_ime_high_surrogate = 0;
+    if (g_nui_subclassed && g_nui_prev_proc) {
+        void* hwnd = GetWindowHandle();
+        if (hwnd) SetWindowLongPtrW(hwnd, -4 /* GWLP_WNDPROC */, (intptr_t)g_nui_prev_proc);
+    }
+    g_nui_prev_proc = NULL;
+    g_nui_subclassed = 0;
+#endif
     CloseWindow();
 }
 
@@ -950,7 +1850,68 @@ uintptr_t xt_nui_get_scroll_y(uintptr_t h) {
     return XT_FROM_INT((int64_t)lv_obj_get_scroll_y(xt_nui_obj(h)));
 }
 
-// 默认焦点组:没有就建一个(离屏也可用焦点/键盘导航)
+// 每个界面屏幕一个独立焦点组:保留在返回栈里的旧界面控件不能混进当前界面的 Tab 焦点链
+#define XT_NUI_SCREEN_GRP_MAX 64
+typedef struct {
+    lv_obj_t* screen;
+    lv_group_t* group;
+} XT_NUI_ScreenGroup;
+static XT_NUI_ScreenGroup g_screen_groups[XT_NUI_SCREEN_GRP_MAX];
+
+static void xt_nui_screen_group_on_delete(lv_event_t* e) {
+    XT_NUI_ScreenGroup* ent = (XT_NUI_ScreenGroup*)lv_event_get_user_data(e);
+    lv_obj_t* o = (lv_obj_t*)lv_event_get_target(e);
+    if (!ent || ent->screen != o) return;
+    lv_group_t* g = ent->group;
+    ent->screen = NULL;
+    ent->group = NULL;
+    if (g) lv_group_delete(g);
+}
+
+static lv_group_t* xt_nui_group_for_screen(lv_obj_t* scr, int create) {
+    if (!scr) {
+        lv_group_t* def = lv_group_get_default();
+        if (!def && create) { def = lv_group_create(); if (def) lv_group_set_default(def); }
+        return def;
+    }
+    for (int i = 0; i < XT_NUI_SCREEN_GRP_MAX; i++) {
+        if (g_screen_groups[i].screen == scr && g_screen_groups[i].group) return g_screen_groups[i].group;
+    }
+    if (!create) return NULL;
+    lv_group_t* g = NULL;
+    lv_group_t* def = lv_group_get_default();
+    if (def) {
+        int mapped = 0;
+        for (int i = 0; i < XT_NUI_SCREEN_GRP_MAX; i++) {
+            if (g_screen_groups[i].screen && g_screen_groups[i].group == def) { mapped = 1; break; }
+        }
+        if (!mapped) g = def;
+    }
+    int slot = -1;
+    for (int i = 0; i < XT_NUI_SCREEN_GRP_MAX; i++) {
+        if (!g_screen_groups[i].screen) { slot = i; break; }
+    }
+    if (slot < 0) {
+        if (g && g != def) lv_group_delete(g);
+        xt_nui_fail("界面数量超过上限。", "同时保留的界面最多 64 个;请返回并关闭不用的界面。");
+    }
+    if (!g) g = lv_group_create();
+    if (!g) xt_nui_fail("创建界面焦点组失败。", "内存不足。");
+    g_screen_groups[slot].screen = scr;
+    g_screen_groups[slot].group = g;
+    lv_obj_add_event_cb(scr, xt_nui_screen_group_on_delete, LV_EVENT_DELETE, &g_screen_groups[slot]);
+    if (!lv_group_get_default()) lv_group_set_default(g);
+    return g;
+}
+
+// 当前界面屏幕的焦点组(离屏也可用焦点/键盘导航)
+static lv_group_t* xt_nui_active_group(void) {
+    lv_obj_t* scr = xt_nui_active_screen();
+    lv_group_t* g = xt_nui_group_for_screen(scr, 1);
+    if (g) lv_group_set_default(g);
+    return g;
+}
+// 兼容旧调用点:默认组没有再建
 static lv_group_t* xt_nui_default_group(void) {
     lv_group_t* g = lv_group_get_default();
     if (!g) {
@@ -959,10 +1920,11 @@ static lv_group_t* xt_nui_default_group(void) {
     }
     return g;
 }
-// 把控件挂进默认焦点组并允许点击获焦
+// 把控件挂进所属界面的焦点组并允许点击获焦
 static void xt_nui_focus_attach(lv_obj_t* o) {
     if (!o) return;
-    lv_group_t* g = xt_nui_default_group();
+    lv_group_t* g = xt_nui_group_for_screen(lv_obj_get_screen(o), 1);
+    if (!g) return;
     if (lv_obj_get_group(o) != g) lv_group_add_obj(g, o);
     lv_obj_set_click_focusable(o, true);
 }
@@ -974,17 +1936,19 @@ void xt_nui_focus_set(uintptr_t h) {
 }
 // 取焦点() → 控件句柄;无焦点返回 0
 uintptr_t xt_nui_focus_get(void) {
-    lv_group_t* g = lv_group_get_default();
+    lv_group_t* g = xt_nui_active_group();
     if (!g) return XT_FROM_INT(0);
     lv_obj_t* f = lv_group_get_focused(g);
     return f ? xt_nui_register(f) : XT_FROM_INT(0);
 }
-// 下一焦点()/上一焦点():在同一焦点组内切换焦点
+// 下一焦点()/上一焦点():在活动界面的焦点组内切换焦点
 void xt_nui_focus_next(void) {
-    lv_group_focus_next(xt_nui_default_group());
+    lv_group_t* g = xt_nui_active_group();
+    if (g) lv_group_focus_next(g);
 }
 void xt_nui_focus_prev(void) {
-    lv_group_focus_prev(xt_nui_default_group());
+    lv_group_t* g = xt_nui_active_group();
+    if (g) lv_group_focus_prev(g);
 }
 
 // ============================================================
@@ -996,7 +1960,7 @@ void xt_nui_focus_prev(void) {
 
 typedef struct {
     lv_font_t*    font;
-    unsigned char* data;   // TTF 文件字节;LVGL 的 tiny_ttf 只借用指针,字体存活期间必须保活
+    void*         data_ref;   // XT_NUI_FontData* (同路径字体文件字节共享缓存)
     uint64_t      gen;
     uintptr_t*    users;        // 经 置字体 使用该字体的控件句柄(弱引用,失效句柄在遍历时剔除)
     uint32_t      user_count;
@@ -1005,6 +1969,109 @@ typedef struct {
 
 static XT_NUI_Font g_fonts[XT_NUI_FONT_MAX];
 
+// 同一字体文件按路径缓存字节(多个字号共用一份,系统字体可达 20MB,避免每个字号都重读+多占内存)
+#define XT_NUI_FONT_DATA_MAX 16
+typedef struct {
+    char          path[1024];
+    unsigned char* data;
+    size_t        size;
+    int           refs;
+} XT_NUI_FontData;
+static XT_NUI_FontData g_font_data[XT_NUI_FONT_DATA_MAX];
+
+static XT_NUI_FontData* xt_nui_font_data_acquire(const char* path) {
+    for (int i = 0; i < XT_NUI_FONT_DATA_MAX; i++) {
+        if (g_font_data[i].refs > 0 && strcmp(g_font_data[i].path, path) == 0) {
+            g_font_data[i].refs++;
+            return &g_font_data[i];
+        }
+    }
+    int slot = -1;
+    for (int i = 0; i < XT_NUI_FONT_DATA_MAX; i++) {
+        if (g_font_data[i].refs == 0) { slot = i; break; }
+    }
+    if (slot < 0) xt_nui_fail("NUI 字体数据缓存已满。", "同时存活的字体文件超过 16 个,请先销毁不用的字体。");
+    size_t sz = 0;
+    unsigned char* data = xt_read_file(path, &sz);
+    if (!data) return NULL;
+    XT_NUI_FontData* d = &g_font_data[slot];
+    size_t n = strlen(path);
+    if (n >= sizeof(d->path)) n = sizeof(d->path) - 1;
+    memcpy(d->path, path, n);
+    d->path[n] = 0;
+    d->data = data;
+    d->size = sz;
+    d->refs = 1;
+    return d;
+}
+
+static void xt_nui_font_data_release(XT_NUI_FontData* d) {
+    if (!d) return;
+    if (--d->refs <= 0) {
+        free(d->data);
+        d->data = NULL;
+        d->size = 0;
+        d->path[0] = 0;
+        d->refs = 0;
+    }
+}
+
+// 系统默认字体探测:Windows 优先微软雅黑(msyh.ttc)→黑体/宋体/等线等;macOS/Linux 走常见 CJK 路径
+static int xt_nui_file_exists_u8(const char* path) {
+    FILE* f = NULL;
+#if defined(_WIN32)
+    XT_WCHAR wpath[1024];
+    int wn = MultiByteToWideChar(65001, 0, path, -1, wpath, 1024);
+    if (wn <= 0) return 0;
+    f = _wfopen(wpath, L"rb");
+#else
+    f = fopen(path, "rb");
+#endif
+    if (!f) return 0;
+    fclose(f);
+    return 1;
+}
+
+// 返回系统默认字体文件路径;找不到返回空字符串(调用方回退 LVGL 内置字体)
+uintptr_t xt_nui_system_font_path(void) {
+    char buf[1024];
+#if defined(_WIN32)
+    static const char* names[] = { "msyh.ttc", "msyh.ttf", "simhei.ttf", "simsun.ttc", "Deng.ttf", "msjh.ttc", "segoeui.ttf", NULL };
+    const char* wd = getenv("WINDIR");
+    if (!wd || !wd[0]) wd = "C:\\Windows";
+    size_t wl = strlen(wd);
+    while (wl > 0 && (wd[wl - 1] == '\\' || wd[wl - 1] == '/')) wl--;
+    for (int i = 0; names[i]; i++) {
+        snprintf(buf, sizeof(buf), "%.*s\\Fonts\\%s", (int)wl, wd, names[i]);
+        if (xt_nui_file_exists_u8(buf)) return (uintptr_t)xt_string_new(buf);
+    }
+#elif defined(__APPLE__)
+    static const char* names[] = {
+        "/System/Library/Fonts/PingFang.ttc",
+        "/System/Library/Fonts/STHeiti Medium.ttc",
+        "/System/Library/Fonts/Supplemental/Songti.ttc",
+        "/Library/Fonts/Arial Unicode.ttf",
+        NULL
+    };
+    for (int i = 0; names[i]; i++) {
+        if (xt_nui_file_exists_u8(names[i])) return (uintptr_t)xt_string_new(names[i]);
+    }
+#else
+    static const char* names[] = {
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        NULL
+    };
+    for (int i = 0; names[i]; i++) {
+        if (xt_nui_file_exists_u8(names[i])) return (uintptr_t)xt_string_new(names[i]);
+    }
+#endif
+    (void)buf;
+    return (uintptr_t)xt_string_new("");
+}
+
 // 加载字体(路径, 字号) → 字体句柄(0 = 失败)。TTF/OTF 文件,中文可用。
 uintptr_t xt_nui_font_load(uintptr_t path, uintptr_t size_px) {
     xt_nui_need_init();
@@ -1012,12 +2079,11 @@ uintptr_t xt_nui_font_load(uintptr_t path, uintptr_t size_px) {
     int64_t sz = xt_num(size_px);
     if (!p[0]) xt_nui_fail("加载字体 的路径必须是字符串。", "传入 TTF/OTF 文件路径。");
     if (sz <= 0 || sz > 512) xt_nui_fail("加载字体 的字号必须是 1~512。", "字号单位是像素。");
-    size_t data_size = 0;
-    unsigned char* data = xt_read_file(p, &data_size);
-    if (!data) xt_nui_fail("加载字体 读不到字体文件。", "检查路径是否存在(支持中文路径)。");
-    lv_font_t* font = lv_tiny_ttf_create_data(data, data_size, (int32_t)sz);
+    XT_NUI_FontData* fd = xt_nui_font_data_acquire(p);
+    if (!fd) xt_nui_fail("加载字体 读不到字体文件。", "检查路径是否存在(支持中文路径)。");
+    lv_font_t* font = lv_tiny_ttf_create_data(fd->data, fd->size, (int32_t)sz);
     if (!font) {
-        free(data);
+        xt_nui_font_data_release(fd);
         xt_nui_fail("加载字体 失败。", "文件不是有效的 TTF/OTF 字体。");
     }
     uint32_t idx = XT_NUI_FONT_MAX;
@@ -1026,11 +2092,11 @@ uintptr_t xt_nui_font_load(uintptr_t path, uintptr_t size_px) {
     }
     if (idx == XT_NUI_FONT_MAX) {
         lv_tiny_ttf_destroy(font);
-        free(data);
+        xt_nui_font_data_release(fd);
         xt_nui_fail("NUI 字体槽位已满。", "同时存活的字体超过 64 个,请先销毁不用的字体。");
     }
     g_fonts[idx].font = font;
-    g_fonts[idx].data = data;
+    g_fonts[idx].data_ref = fd;
     return XT_FROM_INT((int64_t)((g_fonts[idx].gen << 6) | (idx + 1)));
 }
 
@@ -1077,10 +2143,11 @@ void xt_nui_font_destroy(uintptr_t h) {
     uint32_t idx = idx1 - 1;
     if (idx >= XT_NUI_FONT_MAX || g_fonts[idx].font != font) return;
     lv_tiny_ttf_destroy(font);
-    free(g_fonts[idx].data);
+    XT_NUI_FontData* fd = (XT_NUI_FontData*)g_fonts[idx].data_ref;
+    xt_nui_font_data_release(fd);
     free(g_fonts[idx].users);
     g_fonts[idx].font = NULL;
-    g_fonts[idx].data = NULL;
+    g_fonts[idx].data_ref = NULL;
     g_fonts[idx].users = NULL;
     g_fonts[idx].user_count = 0;
     g_fonts[idx].user_cap = 0;
@@ -1115,6 +2182,86 @@ void xt_nui_font_set_size(uintptr_t h, uintptr_t size_px) {
 uintptr_t xt_nui_screen_active(void) {
     xt_nui_need_display();
     return xt_nui_register(lv_screen_active());
+}
+
+// 新建界面屏幕(不立即显示):同时创建该界面的独立焦点组并设为默认组,
+// 后续在建组件阶段自动入组的控件会落入这个新组,不污染当前活动界面焦点组。
+uintptr_t xt_nui_screen_create(void) {
+    xt_nui_need_display();
+    int slot = -1;
+    for (int i = 0; i < XT_NUI_SCREEN_GRP_MAX; i++) {
+        if (!g_screen_groups[i].screen) { slot = i; break; }
+    }
+    if (slot < 0) xt_nui_fail("界面数量超过上限。", "同时保留的界面最多 64 个;请返回并关闭不用的界面。");
+    lv_obj_t* scr = lv_obj_create(NULL);
+    if (!scr) return XT_FROM_INT(0);
+    lv_group_t* g = lv_group_create();
+    if (!g) {
+        lv_obj_delete(scr);
+        xt_nui_fail("创建界面失败。", "内存不足,无法创建界面焦点组。");
+    }
+    g_screen_groups[slot].screen = scr;
+    g_screen_groups[slot].group = g;
+    lv_obj_add_event_cb(scr, xt_nui_screen_group_on_delete, LV_EVENT_DELETE, &g_screen_groups[slot]);
+    uintptr_t h = xt_nui_register(scr);
+    lv_group_set_default(g);
+    return h;
+}
+
+// 切换活动界面前的 IME 焦点处理:离开当前界面的编辑框清预编辑并关 IME;
+// 回到旧界面时若其焦点组当前对象是编辑框则恢复 IME 定位。
+static void xt_nui_ime_screen_switch(lv_obj_t* target_scr) {
+    if (g_focus_textarea) {
+        lv_obj_t* old_scr = lv_obj_get_screen(g_focus_textarea);
+        if (old_scr != target_scr) {
+            xt_nui_ime_clear_visuals(g_focus_textarea, 1, 1);
+            g_focus_textarea = NULL;
+            g_ime_x = -1;
+            g_ime_y = -1;
+#ifdef _WIN32
+            g_nui_ime_high_surrogate = 0;
+#endif
+            XT_IME_Enable(XT_FROM_INT(0));
+        }
+    }
+    lv_group_t* g = xt_nui_group_for_screen(target_scr, 1);
+    if (g && !g_focus_textarea) {
+        lv_obj_t* f = lv_group_get_focused(g);
+        if (f && lv_obj_check_type(f, &lv_textarea_class)) xt_nui_ta_focus_apply_ex(f, 1);
+    }
+}
+
+// 按动画名称切换活动界面:anim 支持 "无"/"none"/"" 与 "渐入"/"fade"/"fade_in";
+// auto_del=真 时动画结束后删除旧屏幕(返回用),假时保留旧屏幕(进入压栈用)。
+void xt_nui_screen_show(uintptr_t h, uintptr_t anim_name, uintptr_t duration_ms, uintptr_t auto_del) {
+    xt_nui_need_display();
+    lv_obj_t* scr = xt_nui_obj(h);
+    if (lv_obj_get_screen(scr) != scr) {
+        xt_nui_fail("切换界面 的目标不是屏幕。", "目标必须是窗体.根句柄 或 NUI.当前屏幕() 返回的屏幕句柄。");
+    }
+    const char* an = xt_cstr(anim_name);
+    lv_screen_load_anim_t anim = LV_SCREEN_LOAD_ANIM_NONE;
+    if (!an[0] || strcmp(an, "无") == 0 || strcmp(an, "none") == 0) {
+        anim = LV_SCREEN_LOAD_ANIM_NONE;
+    } else if (strcmp(an, "渐入") == 0 || strcmp(an, "fade") == 0 || strcmp(an, "fade_in") == 0 || strcmp(an, "fade-in") == 0) {
+        anim = LV_SCREEN_LOAD_ANIM_FADE_IN;
+    } else {
+        xt_nui_fail("切换界面 动画名称无效。", "当前可用:无、渐入(也接受 none/fade)。");
+    }
+    int64_t dur = xt_num(duration_ms);
+    if (dur < 0) xt_nui_fail("切换界面 动画时长无效。", "动画时长必须是非负毫秒数。");
+    if (dur > 600000) dur = 600000;
+    if (anim == LV_SCREEN_LOAD_ANIM_NONE || dur == 0) {
+        anim = LV_SCREEN_LOAD_ANIM_NONE;
+        dur = 0;
+    }
+    xt_nui_ime_screen_switch(scr);
+    lv_group_t* g = xt_nui_group_for_screen(scr, 1);
+    if (g) {
+        lv_group_set_default(g);
+        if (g_win_keypad) lv_indev_set_group(g_win_keypad, g);
+    }
+    lv_screen_load_anim(scr, anim, (uint32_t)dur, 0, xt_truth(auto_del) ? true : false);
 }
 
 // 创建控件(父) → 控件句柄:基础容器(对应 lv_obj_create)
@@ -1254,10 +2401,240 @@ XT_NUI_STYLE_INT(bg_opa, xt_nui_set_bg_opa)
 XT_NUI_STYLE_INT(text_opa, xt_nui_set_text_opa)
 // 置边框宽(控件, 宽)
 XT_NUI_STYLE_INT(border_width, xt_nui_set_border_width)
+// 置边框不透明度(控件, 值)
+XT_NUI_STYLE_INT(border_opa, xt_nui_set_border_opa)
 // 置圆角(控件, 半径)
 XT_NUI_STYLE_INT(radius, xt_nui_set_radius)
 // 置内边距(控件, 值):四边相同
 XT_NUI_STYLE_INT(pad_all, xt_nui_set_pad_all)
+// 置阴影宽/偏移/扩散/不透明度(控件, 值)
+XT_NUI_STYLE_INT(shadow_width, xt_nui_set_shadow_width)
+XT_NUI_STYLE_INT(shadow_offset_x, xt_nui_set_shadow_offset_x)
+XT_NUI_STYLE_INT(shadow_offset_y, xt_nui_set_shadow_offset_y)
+XT_NUI_STYLE_INT(shadow_spread, xt_nui_set_shadow_spread)
+XT_NUI_STYLE_INT(shadow_opa, xt_nui_set_shadow_opa)
+// 置阴影色(控件, 颜色)
+XT_NUI_STYLE_COLOR(shadow_color, xt_nui_set_shadow_color)
+// 置模糊(控件, 半径):图层模糊(控件自身绘制内容, 0=关闭);同步套用现有子控件(按钮标题/下拉框箭头等)
+static void xt_nui_apply_blur_tree(lv_obj_t* o, int32_t v) {
+    lv_obj_set_style_blur_radius(o, v, 0);
+    uint32_t n = lv_obj_get_child_count(o);
+    for (uint32_t i = 0; i < n; i++) {
+        lv_obj_t* ch = lv_obj_get_child(o, (int32_t)i);
+        if (ch) xt_nui_apply_blur_tree(ch, v);
+    }
+}
+void xt_nui_set_blur_radius(uintptr_t h, uintptr_t v) {
+    xt_nui_apply_blur_tree(xt_nui_obj(h), (int32_t)xt_num(v));
+}
+// 置背景模糊(控件, 开关):true=模糊控件后方背景(配合半透明底色实现毛玻璃)
+void xt_nui_set_blur_backdrop(uintptr_t h, uintptr_t on) {
+    lv_obj_set_style_blur_backdrop(xt_nui_obj(h), xt_truth(on) ? true : false, 0);
+}
+// 关闭/开启横竖滚动条(隐藏方向同时禁用该方向滚动;隐藏后即使内容溢出也不绘制滚动条)
+// 自绘标题栏背景:按上左/上右不同圆角绘制圆角矩形底(纯色),子元素(标题/按钮)绘制在其上
+static lv_obj_t* xt_nui_tb_rect(lv_obj_t* parent, int32_t x, int32_t y, int32_t w, int32_t h, lv_color_t color, lv_opa_t opa) {
+    if (w <= 0 || h <= 0) return NULL;
+    lv_obj_t* o = lv_obj_create(parent);
+    lv_obj_remove_style_all(o);
+    lv_obj_set_pos(o, x, y);
+    lv_obj_set_size(o, w, h);
+    lv_obj_set_style_bg_color(o, color, 0);
+    lv_obj_set_style_bg_opa(o, opa, 0);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
+    return o;
+}
+
+void xt_nui_titlebar_bg(uintptr_t h, uintptr_t w_, uintptr_t h_, uintptr_t color_, uintptr_t tl_, uintptr_t tr_) {
+    lv_obj_t* bar = xt_nui_obj(h);
+    if (!bar) return;
+    int32_t w = (int32_t)xt_num(w_);
+    int32_t hh = (int32_t)xt_num(h_);
+    if (w <= 0 || hh <= 0) return;
+    lv_color_t color = lv_color_hex((uint32_t)xt_num(color_) & 0xFFFFFFu);
+    int32_t tl = (int32_t)xt_num(tl_);
+    int32_t tr = (int32_t)xt_num(tr_);
+    if (tl < 0) tl = 0;
+    if (tr < 0) tr = 0;
+    if (tl > hh) tl = hh;
+    if (tr > hh) tr = hh;
+    if (tl > w) tl = w;
+    if (tr > w) tr = w;
+    if (tl + tr > w) { if (tl > w / 2) tl = w / 2; tr = w - tl; if (tr < 0) tr = 0; }
+    lv_obj_remove_style_all(bar);
+    // remove_style_all 会一并清掉通过 set_style_width/height 设置的尺寸,需按标题栏尺寸重新钉死
+    lv_obj_set_pos(bar, 0, 0);
+    lv_obj_set_size(bar, w, hh);
+    lv_obj_set_style_bg_opa(bar, LV_OPA_TRANSP, 0);
+    lv_obj_remove_flag(bar, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(bar, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
+    // 中间矩形 + 左右下矩形 + 两个上角四分之一圆(父容器裁剪)
+    xt_nui_tb_rect(bar, tl, 0, w - tl - tr, hh, color, LV_OPA_COVER);
+    if (tl > 0) {
+        xt_nui_tb_rect(bar, 0, tl, tl, hh - tl, color, LV_OPA_COVER);
+        lv_obj_t* c = xt_nui_tb_rect(bar, 0, 0, tl, tl, color, LV_OPA_TRANSP);
+        lv_obj_t* circ = xt_nui_tb_rect(c, 0, 0, tl * 2, tl * 2, color, LV_OPA_COVER);
+        if (circ) lv_obj_set_style_radius(circ, LV_RADIUS_CIRCLE, 0);
+    }
+    if (tr > 0) {
+        xt_nui_tb_rect(bar, w - tr, tr, tr, hh - tr, color, LV_OPA_COVER);
+        lv_obj_t* c = xt_nui_tb_rect(bar, w - tr, 0, tr, tr, color, LV_OPA_TRANSP);
+        lv_obj_t* circ = xt_nui_tb_rect(c, -tr, 0, tr * 2, tr * 2, color, LV_OPA_COVER);
+        if (circ) lv_obj_set_style_radius(circ, LV_RADIUS_CIRCLE, 0);
+    }
+}
+
+void xt_nui_set_scrollbar_hidden(uintptr_t h, uintptr_t hide_h, uintptr_t hide_v) {
+    lv_obj_t* o = xt_nui_obj(h);
+    int hh = xt_truth(hide_h) ? 1 : 0;
+    int hv = xt_truth(hide_v) ? 1 : 0;
+    lv_dir_t dir = LV_DIR_ALL;
+    if (hh) dir &= ~LV_DIR_HOR;
+    if (hv) dir &= ~LV_DIR_VER;
+    lv_obj_set_scroll_dir(o, dir);
+    lv_obj_set_scrollbar_mode(o, (hh && hv) ? LV_SCROLLBAR_MODE_OFF : LV_SCROLLBAR_MODE_AUTO);
+    lv_obj_invalidate(o);
+}
+// 置渐变底色(控件, 颜色)
+XT_NUI_STYLE_COLOR(bg_grad_color, xt_nui_set_bg_grad_color)
+
+// 置渐变方向(控件, 方向名):"水平"/"垂直";并拉满 0..255 渐变区间
+void xt_nui_set_bg_grad_dir(uintptr_t h, uintptr_t name) {
+    lv_obj_t* o = xt_nui_obj(h);
+    const char* dir = xt_cstr(name);
+    if (strcmp(dir, "水平") == 0) lv_obj_set_style_bg_grad_dir(o, LV_GRAD_DIR_HOR, 0);
+    else if (strcmp(dir, "垂直") == 0) lv_obj_set_style_bg_grad_dir(o, LV_GRAD_DIR_VER, 0);
+    else xt_nui_fail("置渐变方向 的方向无效。", "可用:水平/垂直。");
+    lv_obj_set_style_bg_main_stop(o, 0, 0);
+    lv_obj_set_style_bg_grad_stop(o, 255, 0);
+}
+
+// 置边框边(控件, 边名):"全部"/"上"/"下"/"左"/"右"/"上+下"/"左+右"
+void xt_nui_set_border_side(uintptr_t h, uintptr_t name) {
+    lv_obj_t* o = xt_nui_obj(h);
+    const char* s = xt_cstr(name);
+    if (strcmp(s, "全部") == 0) {
+        lv_obj_set_style_border_side(o, LV_BORDER_SIDE_FULL, 0);
+        return;
+    }
+    char buf[64];
+    strncpy(buf, s, sizeof(buf) - 1);
+    buf[sizeof(buf) - 1] = 0;
+    uint32_t mask = LV_BORDER_SIDE_NONE;
+    for (char* tok = strtok(buf, "+"); tok; tok = strtok(NULL, "+")) {
+        if (strcmp(tok, "上") == 0) mask |= LV_BORDER_SIDE_TOP;
+        else if (strcmp(tok, "下") == 0) mask |= LV_BORDER_SIDE_BOTTOM;
+        else if (strcmp(tok, "左") == 0) mask |= LV_BORDER_SIDE_LEFT;
+        else if (strcmp(tok, "右") == 0) mask |= LV_BORDER_SIDE_RIGHT;
+        else xt_nui_fail("置边框边 的边名无效。", "可用:全部/上/下/左/右/上+下/左+右。");
+    }
+    lv_obj_set_style_border_side(o, (lv_border_side_t)mask, 0);
+}
+
+// 置旋转(控件, 角度):角度单位度,内部转 LVGL 的 0.1 度单位
+void xt_nui_set_rotation(uintptr_t h, uintptr_t deg) {
+    lv_obj_set_style_transform_rotation(xt_nui_obj(h), (int32_t)xt_num(deg) * 10, 0);
+}
+
+// 置翻转(控件, 水平翻转, 垂直翻转):负缩放实现镜像
+void xt_nui_set_flip(uintptr_t h, uintptr_t hflip, uintptr_t vflip) {
+    lv_obj_t* o = xt_nui_obj(h);
+    lv_obj_set_style_transform_scale_x(o, xt_truth(hflip) ? -256 : 256, 0);
+    lv_obj_set_style_transform_scale_y(o, xt_truth(vflip) ? -256 : 256, 0);
+}
+
+// 置对齐(控件, 对齐名):"左"/"中"/"右" 相对父控件垂直居中/居中
+void xt_nui_obj_align(uintptr_t h, uintptr_t name) {
+    lv_obj_t* o = xt_nui_obj(h);
+    const char* a = xt_cstr(name);
+    if (strcmp(a, "左") == 0) lv_obj_align(o, LV_ALIGN_LEFT_MID, 0, 0);
+    else if (strcmp(a, "中") == 0) lv_obj_align(o, LV_ALIGN_CENTER, 0, 0);
+    else if (strcmp(a, "右") == 0) lv_obj_align(o, LV_ALIGN_RIGHT_MID, 0, 0);
+    else xt_nui_fail("置对齐 的对齐名无效。", "可用:左/中/右。");
+}
+
+// 状态样式:按状态(pressed/hovered/focused/disabled)设置单个样式属性
+static lv_style_selector_t xt_nui_state_sel(const char* s) {
+    if (strcmp(s, "pressed") == 0 || strcmp(s, "按下") == 0) return LV_STATE_PRESSED;
+    if (strcmp(s, "hovered") == 0 || strcmp(s, "悬浮") == 0) return LV_STATE_HOVERED;
+    if (strcmp(s, "focused") == 0 || strcmp(s, "聚焦") == 0) return LV_STATE_FOCUSED;
+    if (strcmp(s, "disabled") == 0 || strcmp(s, "禁用") == 0) return LV_STATE_DISABLED;
+    xt_nui_fail("组件状态名无效。", "可用:pressed/hovered/focused/disabled。");
+    return 0;
+}
+
+void xt_nui_set_state_style(uintptr_t h, uintptr_t state, uintptr_t prop, uintptr_t value) {
+    lv_obj_t* o = xt_nui_obj(h);
+    lv_style_selector_t sel = xt_nui_state_sel(xt_cstr(state));
+    const char* p = xt_cstr(prop);
+    int32_t n = (int32_t)xt_num(value);
+    lv_color_t c = lv_color_hex((uint32_t)n & 0xFFFFFFu);
+    if (strcmp(p, "底色") == 0) lv_obj_set_style_bg_color(o, c, sel);
+    else if (strcmp(p, "字色") == 0) lv_obj_set_style_text_color(o, c, sel);
+    else if (strcmp(p, "边框色") == 0) lv_obj_set_style_border_color(o, c, sel);
+    else if (strcmp(p, "渐变底色") == 0) lv_obj_set_style_bg_grad_color(o, c, sel);
+    else if (strcmp(p, "阴影色") == 0) lv_obj_set_style_shadow_color(o, c, sel);
+    else if (strcmp(p, "底色不透明度") == 0) lv_obj_set_style_bg_opa(o, (lv_opa_t)(n & 0xFF), sel);
+    else if (strcmp(p, "字色不透明度") == 0) lv_obj_set_style_text_opa(o, (lv_opa_t)(n & 0xFF), sel);
+    else if (strcmp(p, "边框不透明度") == 0) lv_obj_set_style_border_opa(o, (lv_opa_t)(n & 0xFF), sel);
+    else if (strcmp(p, "阴影不透明度") == 0) lv_obj_set_style_shadow_opa(o, (lv_opa_t)(n & 0xFF), sel);
+    else if (strcmp(p, "边框宽") == 0) lv_obj_set_style_border_width(o, n, sel);
+    else if (strcmp(p, "圆角") == 0) lv_obj_set_style_radius(o, n, sel);
+    else if (strcmp(p, "内边距") == 0) lv_obj_set_style_pad_all(o, n, sel);
+    else if (strcmp(p, "阴影宽") == 0) lv_obj_set_style_shadow_width(o, n, sel);
+    else if (strcmp(p, "阴影X") == 0) lv_obj_set_style_shadow_offset_x(o, n, sel);
+    else if (strcmp(p, "阴影Y") == 0) lv_obj_set_style_shadow_offset_y(o, n, sel);
+    else if (strcmp(p, "阴影扩散") == 0) lv_obj_set_style_shadow_spread(o, n, sel);
+    else if (strcmp(p, "模糊") == 0) lv_obj_set_style_blur_radius(o, n, sel);
+    else if (strcmp(p, "玻璃") == 0) {
+        lv_obj_set_style_blur_radius(o, n, sel);
+        lv_obj_set_style_blur_backdrop(o, n > 0, sel);
+    }
+    else if (strcmp(p, "旋转") == 0) lv_obj_set_style_transform_rotation(o, n * 10, sel);
+    else xt_nui_fail("状态样式不支持该属性。", "可用:底色/字色/边框色/边框宽/边框不透明度/圆角/底色不透明度/字色不透明度/内边距/渐变底色/阴影宽/阴影X/阴影Y/阴影扩散/阴影色/阴影不透明度/模糊/玻璃/旋转。");
+}
+
+// 状态过渡动画:时长(毫秒)+缓动名(linear/ease_in/ease_out/ease_in_out/overshoot)
+static const lv_style_prop_t g_trans_props[] = {
+    LV_STYLE_BG_COLOR, LV_STYLE_BG_OPA, LV_STYLE_BG_GRAD_COLOR,
+    LV_STYLE_TEXT_COLOR, LV_STYLE_TEXT_OPA,
+    LV_STYLE_BORDER_COLOR, LV_STYLE_BORDER_OPA, LV_STYLE_BORDER_WIDTH,
+    LV_STYLE_RADIUS, LV_STYLE_PAD_TOP, LV_STYLE_PAD_BOTTOM, LV_STYLE_PAD_LEFT, LV_STYLE_PAD_RIGHT,
+    LV_STYLE_SHADOW_WIDTH, LV_STYLE_SHADOW_OFFSET_X, LV_STYLE_SHADOW_OFFSET_Y,
+    LV_STYLE_SHADOW_SPREAD, LV_STYLE_SHADOW_COLOR, LV_STYLE_SHADOW_OPA,
+    LV_STYLE_BLUR_RADIUS,
+    LV_STYLE_TRANSFORM_ROTATION,
+    0
+};
+static lv_style_transition_dsc_t g_trans_pool[128];
+static int g_trans_next = 0;
+
+void xt_nui_set_transition(uintptr_t h, uintptr_t duration_ms, uintptr_t easing) {
+    lv_obj_t* o = xt_nui_obj(h);
+    int32_t ms = (int32_t)xt_num(duration_ms);
+    if (ms < 0) xt_nui_fail("动画时长不能为负数。", "duration 单位毫秒。");
+    if (ms > 10000) xt_nui_fail("动画时长过大。", "duration 最大 10000 毫秒。");
+    if (ms == 0) {
+        lv_obj_set_style_transition(o, NULL, 0);
+        return;
+    }
+    const char* e = xt_cstr(easing);
+    lv_anim_path_cb_t cb = lv_anim_path_linear;
+    if (strcmp(e, "linear") == 0 || strcmp(e, "线性") == 0) cb = lv_anim_path_linear;
+    else if (strcmp(e, "ease_in") == 0 || strcmp(e, "缓入") == 0) cb = lv_anim_path_ease_in;
+    else if (strcmp(e, "ease_out") == 0 || strcmp(e, "缓出") == 0) cb = lv_anim_path_ease_out;
+    else if (strcmp(e, "ease_in_out") == 0 || strcmp(e, "缓入缓出") == 0) cb = lv_anim_path_ease_in_out;
+    else if (strcmp(e, "overshoot") == 0 || strcmp(e, "回弹") == 0) cb = lv_anim_path_overshoot;
+    else xt_nui_fail("动画缓动名无效。", "可用:linear/ease_in/ease_out/ease_in_out/overshoot。");
+    if (g_trans_next >= (int)(sizeof(g_trans_pool) / sizeof(g_trans_pool[0]))) {
+        xt_nui_fail("状态动画描述符槽位已满。", "同一程序最多 128 个组件配置过渡动画。");
+    }
+    lv_style_transition_dsc_t* dsc = &g_trans_pool[g_trans_next++];
+    lv_style_transition_dsc_init(dsc, g_trans_props, cb, (uint32_t)ms, 0, NULL);
+    lv_obj_set_style_transition(o, dsc, 0);
+}
 
 // 置字体(控件, 字体)
 void xt_nui_set_text_font(uintptr_t h, uintptr_t font_h) {
@@ -1265,6 +2642,27 @@ void xt_nui_set_text_font(uintptr_t h, uintptr_t font_h) {
     lv_font_t* font = xt_nui_font(font_h);
     lv_obj_set_style_text_font(obj, font, 0);
     xt_nui_font_add_user(font_h, h);
+    // 按钮文本在子 label 上;主题 label 样式会挡住继承,必须显式设置并登记为字体用户。
+    if (lv_obj_has_class(obj, &lv_button_class)) {
+        uint32_t cnt = lv_obj_get_child_count(obj);
+        for (uint32_t i = 0; i < cnt; i++) {
+            lv_obj_t* ch = lv_obj_get_child(obj, (int32_t)i);
+            if (ch && lv_obj_has_class(ch, &lv_label_class)) {
+                lv_obj_set_style_text_font(ch, font, 0);
+                xt_nui_font_add_user(font_h, xt_nui_register(ch));
+            }
+        }
+    }
+    // 下拉框弹层挂在 screen 下(不继承 dropdown 的字体),需显式设置列表字体;
+    // 箭头是 LV_SYMBOL_DOWN 图标字形,自定义 TTF 通常没有,LV_PART_INDICATOR 保留内置默认字型防变方块。
+    if (lv_obj_has_class(obj, &lv_dropdown_class)) {
+        lv_obj_set_style_text_font(obj, LV_FONT_DEFAULT, LV_PART_INDICATOR);
+        lv_obj_t* list = lv_dropdown_get_list(obj);
+        if (list) {
+            lv_obj_set_style_text_font(list, font, 0);
+            xt_nui_font_add_user(font_h, xt_nui_register(list));
+        }
+    }
 }
 
 // 置布局(控件, 布局名):布局名 = "无"/"弹性"/"网格"
@@ -1313,7 +2711,16 @@ uintptr_t xt_nui_textarea_get_text(uintptr_t h) {
     return (uintptr_t)xt_string_new(s ? s : "");
 }
 void xt_nui_textarea_set_placeholder(uintptr_t h, uintptr_t text) {
-    lv_textarea_set_placeholder_text(xt_nui_obj(h), xt_cstr(text));
+    lv_obj_t* o = xt_nui_obj(h);
+    const char* s = xt_cstr(text);
+    if (g_focus_textarea == o && g_ime_prev[0]) {
+        // 预编辑中占位文字保持隐藏,记录新值待组合结束后恢复
+        xt_nui_ime_set_saved_placeholder(s);
+        if (g_ime_placeholder_hidden) lv_textarea_set_placeholder_text(o, "");
+        else lv_textarea_set_placeholder_text(o, s);
+    } else {
+        lv_textarea_set_placeholder_text(o, s);
+    }
 }
 // 编辑框:单行/密码模式/最大长度/光标位置/可接受字符/光标移动
 void xt_nui_textarea_set_one_line(uintptr_t h, uintptr_t on) {
@@ -1548,8 +2955,10 @@ uintptr_t xt_nui_textarea_create(uintptr_t parent) {
     xt_nui_focus_attach(o);
     lv_obj_add_event_cb(o, xt_nui_ta_focus_cb, LV_EVENT_FOCUSED, NULL);
     lv_obj_add_event_cb(o, xt_nui_ta_focus_cb, LV_EVENT_DEFOCUSED, NULL);
+    lv_obj_add_event_cb(o, xt_nui_ta_focus_cb, LV_EVENT_DELETE, NULL);
+    lv_obj_add_event_cb(o, xt_nui_ta_draw_comp_cb, LV_EVENT_DRAW_POST, NULL);
     // 构造函数入默认组时可能已经触发过 FOCUSED(那时回调还没挂上):补做一次获焦处理
-    lv_group_t* g = lv_group_get_default();
+    lv_group_t* g = lv_obj_get_group(o);
     if (g && lv_group_get_focused(g) == o) xt_nui_ta_focus_apply(o);
     return xt_nui_register(o);
 }

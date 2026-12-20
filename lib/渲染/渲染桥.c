@@ -3401,20 +3401,19 @@ typedef void* XT_HWND;
 typedef void* XT_HIMC;
 typedef struct { long l, t, r, b; } XT_RECT;
 typedef struct { unsigned long dwStyle; struct { long x, y; } pt; XT_RECT area; } XT_COMPFORM;
-extern __declspec(dllimport) XT_HWND WINAPI GetForegroundWindow(void);
 extern __declspec(dllimport) XT_HIMC WINAPI ImmGetContext(XT_HWND);
 extern __declspec(dllimport) int WINAPI ImmReleaseContext(XT_HWND, XT_HIMC);
 extern __declspec(dllimport) int WINAPI ImmSetCompositionWindow(XT_HIMC, XT_COMPFORM*);
-extern __declspec(dllimport) int WINAPI ImmSetCandidateWindow(XT_HIMC, XT_COMPFORM*);
 _Static_assert(sizeof(XT_COMPFORM) == 28, "COMPOSITIONFORM 布局漂移");
 
 void XT_SetIMEPos(uintptr_t x, uintptr_t y) {
-    XT_HWND hwnd = GetForegroundWindow();
+    // 必须定位到本程序窗口,不能用 GetForegroundWindow()(窗口失活/被遮挡时会投给别的窗口)
+    XT_HWND hwnd = (XT_HWND)GetWindowHandle();
     if (!hwnd) return;
     XT_HIMC himc = ImmGetContext(hwnd);
     if (!himc) return;
     // CFS_FORCE_POSITION|CFS_POINT:候选窗跟随光标。注意 IME 会为被抑制的组合窗
-    // 预留约 26px 行高,候选窗落在 pt 下方约 26px——由调用方(UI 输入栏)补偿。
+    // 预留约 26px 行高,候选窗落在 pt 下方约 26px——由调用方(UI 输入栏/NUI 编辑框)补偿。
     // CFS_CANDIDATEPOS 被部分 IME 忽视;CFS_RECT 会被微软拼音误判翻到上方。
     XT_COMPFORM cf;
     memset(&cf, 0, sizeof(cf));
@@ -3435,27 +3434,43 @@ extern __declspec(dllimport) intptr_t WINAPI CallWindowProcW(XT_WNDPROC, XT_HWND
 extern __declspec(dllimport) long WINAPI ImmGetCompositionStringW(XT_HIMC, unsigned long, void*, unsigned long);
 extern __declspec(dllimport) int WINAPI WideCharToMultiByte(unsigned int, unsigned long, const wchar_t*, int, char*, int, void*, void*);
 
+#define XT_WM_KILLFOCUS      0x0008
+#define XT_WM_IME_SETCONTEXT 0x0281
 #define XT_WM_IME_STARTCOMP  0x010D
 #define XT_WM_IME_ENDCOMP    0x010E
 #define XT_WM_IME_COMP       0x010F
 #define XT_GCS_COMPSTR       0x0008
+#define XT_GCS_RESULTSTR     0x0800
+#define XT_ISC_SHOWUICOMPOSITIONWINDOW 0x80000000UL
 #define XT_GWLP_WNDPROC      (-4)
 
 static XT_WNDPROC xt_glfw_proc = NULL;
+static XT_HWND xt_ime_hwnd = NULL;
 static wchar_t xt_ime_comp[256];
 static int xt_ime_comp_len = 0;
+static int xt_ime_enabled = 1;
+
+static void xt_ime_clear_comp(void) {
+    xt_ime_comp_len = 0;
+    xt_ime_comp[0] = 0;
+}
 
 static intptr_t WINAPI xt_ime_wndproc(XT_HWND hwnd, unsigned int msg, uintptr_t wp, intptr_t lp) {
-    if (msg == XT_WM_IME_STARTCOMP) {
+    if (msg == XT_WM_IME_SETCONTEXT) {
+        // 组合串由输入框内联自绘:去掉系统默认组合窗位,候选窗仍由系统显示
+        uintptr_t flags = (uintptr_t)lp & ~(uintptr_t)XT_ISC_SHOWUICOMPOSITIONWINDOW;
+        lp = (intptr_t)flags;
+    } else if (msg == XT_WM_IME_STARTCOMP) {
         // 吃掉开始组合:不创建 IME 原生组合窗(拼音串由输入栏内联自绘);
         // 不放行给 GLFW——GLFW 不需要该消息来收结果字符(结果走 COMPOSITION 的 RESULTSTR)
-        xt_ime_comp_len = 0;
-        xt_ime_comp[0] = 0;
+        xt_ime_clear_comp();
         return 0;
-    } else if (msg == XT_WM_IME_ENDCOMP) {
-        xt_ime_comp_len = 0;
-        xt_ime_comp[0] = 0;
+    } else if (msg == XT_WM_IME_ENDCOMP || msg == XT_WM_KILLFOCUS) {
+        xt_ime_clear_comp();
     } else if (msg == XT_WM_IME_COMP) {
+        // GCS_RESULTSTR: 结果串交由 DefWindowProc 转 WM_IME_CHAR/WM_CHAR 上屏;
+        // 这里只结束旧预编辑串,若同一消息还带新的 GCS_COMPSTR(部分日文 IME 连续组合)再读取
+        if (lp & XT_GCS_RESULTSTR) xt_ime_clear_comp();
         if (lp & XT_GCS_COMPSTR) {
             XT_HIMC himc = ImmGetContext(hwnd);
             if (himc) {
@@ -3465,10 +3480,11 @@ static intptr_t WINAPI xt_ime_wndproc(XT_HWND hwnd, unsigned int msg, uintptr_t 
                     xt_ime_comp_len = (int)(n / 2);
                     xt_ime_comp[xt_ime_comp_len] = 0;
                 } else {
-                    xt_ime_comp_len = 0;
-                    xt_ime_comp[0] = 0;
+                    xt_ime_clear_comp();
                 }
                 ImmReleaseContext(hwnd, himc);
+            } else {
+                xt_ime_clear_comp();
             }
         }
     }
@@ -3479,6 +3495,13 @@ static intptr_t WINAPI xt_ime_wndproc(XT_HWND hwnd, unsigned int msg, uintptr_t 
 uintptr_t XT_IME_Hook(void) {
     XT_HWND hwnd = (XT_HWND)GetWindowHandle();
     if (!hwnd) return XT_FROM_INT(0);
+    if (xt_ime_hwnd != hwnd) {
+        // 新窗口(或窗口重建):旧钩子/旧输入上下文状态已失效,重置回已启用待命态
+        xt_glfw_proc = NULL;
+        xt_ime_hwnd = hwnd;
+        xt_ime_enabled = 1;
+        xt_ime_clear_comp();
+    }
     if (xt_glfw_proc) return XT_FROM_INT(1);
     intptr_t old = SetWindowLongPtrW(hwnd, XT_GWLP_WNDPROC, (intptr_t)xt_ime_wndproc);
     if (!old) return XT_FROM_INT(0);
@@ -3498,28 +3521,33 @@ uintptr_t XT_IME_GetComp(void) {
 
 /* ---- IME 启用/禁用(输入栏焦点开关) ----
    无输入栏焦点时断开窗口的 IME 上下文:组合与候选窗整体不再产生
-   (此前失焦打字候选窗失去定位点,落在屏幕右下角);获焦时恢复保存的上下文。幂等。 */
-extern __declspec(dllimport) XT_HIMC WINAPI ImmAssociateContextEx(XT_HWND, XT_HIMC, unsigned long);
-
-static XT_HIMC xt_ime_saved_himc = NULL;
-static int xt_ime_enabled = 1;
+   (此前失焦打字候选窗失去定位点,落在屏幕右下角);获焦时用 IACE_DEFAULT 恢复窗口默认输入上下文。
+   旧实现把 ImmGetContext 的临时 HIMC 存起来再交回 ImmAssociateContextEx(flags=0),既误用上下文
+   句柄也未必真正恢复;现改用文档规定的 IACE_DEFAULT。幂等。 */
+extern __declspec(dllimport) int WINAPI ImmAssociateContextEx(XT_HWND, XT_HIMC, unsigned long);
+#define XT_IACE_DEFAULT 0x0010UL
 
 uintptr_t XT_IME_Enable(uintptr_t on) {
     XT_HWND hwnd = (XT_HWND)GetWindowHandle();
     if (!hwnd) return XT_FROM_INT(0);
+    if (xt_ime_hwnd != hwnd) {
+        xt_ime_hwnd = hwnd;
+        xt_ime_enabled = 1;
+        xt_ime_clear_comp();
+    }
     int want = XT_TO_INT(on) ? 1 : 0;
-    if (want == xt_ime_enabled) return XT_FROM_INT(1);
+    if (want == xt_ime_enabled) {
+        if (!want) xt_ime_clear_comp();
+        return XT_FROM_INT(1);
+    }
     if (want) {
-        if (xt_ime_saved_himc) ImmAssociateContextEx(hwnd, xt_ime_saved_himc, 0);
+        ImmAssociateContextEx(hwnd, NULL, XT_IACE_DEFAULT);
         xt_ime_enabled = 1;
     } else {
-        XT_HIMC himc = ImmGetContext(hwnd);
-        if (himc) { xt_ime_saved_himc = himc; ImmReleaseContext(hwnd, himc); }
         ImmAssociateContextEx(hwnd, NULL, 0);
         xt_ime_enabled = 0;
         // 禁用瞬间可能有进行中的组合:丢弃内联组合串(等价于组合取消,不上屏)
-        xt_ime_comp_len = 0;
-        xt_ime_comp[0] = 0;
+        xt_ime_clear_comp();
     }
     return XT_FROM_INT(1);
 }
