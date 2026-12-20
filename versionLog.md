@@ -8,6 +8,13 @@
 
 > 2026-12-18：铸造厂 IDE 已迁出至独立仓库 **https://github.com/MARKJY-China/XuanTie-Foundry**；本仓库不再包含 `ide/`（已在 `.gitignore` 排除），铸造厂版本与变更史见该仓库 `versionLog.md`。以下历史记录中涉及铸造厂/IDE 的内容仅作存档。
 
+## v1.0-rc.7-dev.2 (2026-12-21)
+
+- **Arena FFI 标记整修复（编译期内存）**：`外 函` 整参数统一以标记 `XTValue((n<<1)|1)` 传入（NUI/HTTP 桥用 `XT_TO_INT` 解码），但 `xt_arena_new` 原按原始 `size_t` 接收，`xt_arena_new(1073741824)` 实际收到 2,147,483,649 字节（约 2GB 而非 1GB），最小编译也提交约 2GB。现 `xt_arena_new(XTValue)` 按标记整解码，C 内部创建/扩容改用 `xt_arena_new_raw(size_t)`；新增诊断用 `xt_arena_capacity` 与 `Test/235_外函标记整与竞技场容量.xt`（申请 4096 字节容量精确为 4096）。
+- **Arena 起步与增长**：`玄铁.xt` 编译器 Arena 由 1GB 请求改为 64MB 起步；扩容块 100MB → 32MB（Arena 只挂链不复制旧块，小粒度仅减少尾部余量）。最小编译 Private 峰值 **2058MB → 71MB**、WS 8MB（含 clang 约 112MB）；自举 `s1→s2` 5.82GB WS / 含 clang 6.36GB，`s2→s3` 8.46GB WS / 含 clang 9.02GB——自举峰值主体仍是实际 Arena 保留量，后续按 `docs/编译内存优化计划.md` 收口（对照 rc.6 约 6.2GB；develop `421df14` 源 +2% 但峰值 +37%，需 profiling 定位分配放大）。
+- **dev 版本规则对齐**：`.github/workflows/dev.yml` 直接取源码常量中的基准，不再对 RC 序号 +1；源码常量写「最新已发布 RC 的下一版本号 + 本地 dev 序号」。本轮常量升至 `v1.0-rc.7-dev.2`（最新已发布 RC `v1.0-rc.6`；已发布 dev 为 `v1.0-rc.7-dev.1`），同步 `release/RELEASE_README.md`、`release/RELEASE_TEMPLATE_dev.md`、`docs/发布与升级源.md`。
+- **验证**：自举链 GSC→s1→s2→s3→s4 通过，s1 md5 `8E8C5FB17BDCAAB5D80A0343FD95193F`（2,751,804 B），固定点 s2=s3=s4 md5 `0533A6DCF165026F146AB4609E4F9D84`（4,606,638 B）；`Test/235` 用 s4 与 GSC 产出的 s1 均通过；全量回归 **232/232**（跳过窗口类 96/97/98 与 77 压力，含内存泄漏预检通过）；`GUIDE` 自举实现笔记/性能待处理表同步，`docs/编译内存优化计划.md` 新增。
+
 ## v1.0-rc.6-dev.22 (2026-12-19)
 
 - **界面资源嵌入**：编译器默认把 `.xt` 中 `加载界面("…")` / `加载界面带选项("…", …)` 的字符串字面量 `.xtui` 编译进可执行文件（运行期 `文件.读` 优先命中嵌入表，不再依赖磁盘 `.xtui` 或工作目录）；新增运行时内建 `文件.读外部` 与 NUI 选项 `{"外部": 真}` 用于运行期读取外部 `.xtui`；路径不是字面量或找不到文件时编译报错。

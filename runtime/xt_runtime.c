@@ -101,7 +101,9 @@ static int g_main_thread_id_set = 0;
 #define WEAK_UNLOCK() XT_CHAN_MUTEX_UNLOCK(&g_weak_mutex)
 
 // 函数原型声明
-XTArena* xt_arena_new(size_t size);
+XTArena* xt_arena_new_raw(size_t size);
+XTArena* xt_arena_new(XTValue size_val);
+XTValue xt_arena_capacity(XTArena* arena);
 void* xt_arena_alloc_raw(size_t size);
 void* xt_arena_alloc(size_t size, uint32_t type_id);
 static uint64_t xt_hash_value(XTValue val);
@@ -1288,9 +1290,9 @@ void xt_print_float(double val) {
 // --- 内存管理：Arena 区域分配器实现 ---
 
 /**
- * @brief 创建新内存区域
+ * @brief 创建新内存区域(C 内部入口,按原始字节数)
  */
-XTArena* xt_arena_new(size_t size) {
+XTArena* xt_arena_new_raw(size_t size) {
     XTArena* arena = (XTArena*)malloc(sizeof(XTArena));
     if (!arena) return NULL;
     
@@ -1308,6 +1310,28 @@ XTArena* xt_arena_new(size_t size) {
 }
 
 /**
+ * @brief 创建新内存区域(FFI 入口)
+ *
+ * 玄铁 `外 函` 的整参数统一以 XTValue 标记值 ((n << 1) | 1) 传入(参见 NUI/HTTP 桥的
+ * XT_TO_INT);早期实现把 xt_arena_new 当原始 size_t 接收,导致
+ * `xt_arena_new(1073741824)` 实际收到 2147483649 字节,申请 1GB 实分配约 2GB。
+ * 这里按标记整解码;C 内部创建/扩容请用 xt_arena_new_raw()。
+ */
+XTArena* xt_arena_new(XTValue size_val) {
+    int64_t bytes = XT_TO_INT(size_val);
+    if (bytes < 0) return NULL;
+    return xt_arena_new_raw((size_t)bytes);
+}
+
+/**
+ * @brief 诊断/测试:返回当前头块容量(标记整 XTValue)
+ */
+XTValue xt_arena_capacity(XTArena* arena) {
+    if (!arena) return XT_FROM_INT(0);
+    return XT_FROM_INT((int64_t)arena->size);
+}
+
+/**
  * @brief 在当前 Arena 分配原始内存 (8字节对齐)
  */
 void* xt_arena_alloc_raw(size_t size) {
@@ -1318,8 +1342,10 @@ void* xt_arena_alloc_raw(size_t size) {
     
     // 如果当前块空间不足，自动开辟新块并挂载到链表
     if (g_current_arena->offset + size > g_current_arena->size) {
-        size_t next_size = (size > 100 * 1024 * 1024) ? size : 100 * 1024 * 1024;
-        XTArena* new_block = xt_arena_new(next_size);
+        // 增长粒度 32MB(原 100MB):Arena 不复制旧数据,只增挂新块;
+        // 较小粒度可减少中等编译/自举尾部的未用容量,块数增多但元数据开销很小。
+        size_t next_size = (size > 32 * 1024 * 1024) ? size : 32 * 1024 * 1024;
+        XTArena* new_block = xt_arena_new_raw(next_size);
         if (!new_block) { fprintf(stderr, "Fatal error: out of memory (Arena raw expand)\n"); exit(1); }
         
         // 关键修复：为了保持用户持有的 arena 句柄（池）始终有效且能销毁整个链表，

@@ -554,8 +554,13 @@ void xt_release(XTValue val);
 
 // Arena 分配器
 typedef struct XTArena XTArena;
-XTArena* xt_arena_new(size_t size);
+/// C 内部按原始字节数创建 Arena(不经过玄铁标记整解码)
+XTArena* xt_arena_new_raw(size_t size);
+/// FFI 入口:大小参数按玄铁标记整(XTValue)接收并解码后分配
+XTArena* xt_arena_new(XTValue size_val);
 void* xt_arena_alloc(size_t size, uint32_t type_id);
+/// 诊断/测试用:返回当前头块容量(标记整 XTValue);不对外提供用户 API
+XTValue xt_arena_capacity(XTArena* arena);
 XTValue xt_arena_use(XTArena* arena);
 XTValue xt_arena_destroy(XTArena* arena);
 XTArena* xt_arena_disable(void);

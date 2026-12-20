@@ -125,33 +125,39 @@ jobs:
             echo "！！ dev 通道只允许从 develop 分支构建(当前: $GITHUB_REF_NAME)"; exit 1
           fi
           # 版本号唯一真源:xuantie_compiler/玄铁.xt 的「设 版本号 = "v..."」常量(只读)
-          # dev 版本格式(用户指定):v<下一个待发布版本>-dev.<N>,如 v1.0-rc.6-dev.1。
-          # 「下一个」指当前源码版本常量 +1:rc.5 -> rc.6;v1.0.0 -> v1.0.1。
+          # dev 版本格式(用户指定):v<最新已发布 RC 的下一版本号>-dev.<N>,如 v1.0-rc.7-dev.1。
+          # 源码常量本身写「下一版本号 + 本地 dev 序号」(如 v1.0-rc.7-dev.1;新 RC 基准本地序号从 1 重新计起),CI 直接取该基准,不再自动 +1。
           RAW=$(grep -m1 '版本号 = "' xuantie_compiler/玄铁.xt | grep -oE 'v[0-9][0-9A-Za-z._-]*' | head -1)
           [ -n "$RAW" ] || { echo "！！ 无法从 xuantie_compiler/玄铁.xt 解析版本号常量"; exit 1; }
           case "$RAW" in
             v[0-9]*) ;;
             *) echo "！！ 版本号常量格式异常: $RAW"; exit 1 ;;
           esac
-          # 去掉可能已存在的 dev/日期后缀,只拿基版本
-          RAW_BASE=$(printf '%s' "$RAW" | sed -E 's/-dev\.[0-9]+$//; s/-[0-9]{8}\.[0-9A-Za-z]+$//')
-          case "$RAW_BASE" in
+          # develop 源码版本常量必须带 -dev.<N>(最新已发布 RC 的下一版本号 + 本地 dev 序号)
+          case "$RAW" in
+            *-dev.*) ;;
+            *) echo "！！ develop 源码版本常量必须带 -dev.<N>(最新已发布 RC 的下一版本号 + 本地 dev 序号): $RAW"; exit 1 ;;
+          esac
+          DEV_TAIL="${RAW##*-dev.}"
+          case "$DEV_TAIL" in
+            ''|*[!0-9]*) echo "！！ 无法解析 dev 序号: $RAW"; exit 1 ;;
+          esac
+          BASE="${RAW%-dev.$DEV_TAIL}"
+          case "$BASE" in
             *-rc.*)
-              RC_N="${RAW_BASE##*-rc.}"
-              case "$RC_N" in ''|*[!0-9]*) echo "！！ 无法解析 RC 序号: $RAW_BASE"; exit 1 ;; esac
-              BASE="${RAW_BASE%-rc.*}-rc.$((RC_N + 1))"
+              RC_N="${BASE##*-rc.}"
+              case "$RC_N" in ''|*[!0-9]*) echo "！！ 无法解析 RC 序号: $BASE"; exit 1 ;; esac
               ;;
             v*.*.*)
-              VER="${RAW_BASE#v}"
+              VER="${BASE#v}"
               MAJOR="${VER%%.*}"
               REST="${VER#*.}"
               MINOR="${REST%%.*}"
               PATCH="${REST#*.}"
-              case "$MAJOR.$MINOR.$PATCH" in *[!0-9.]*|'') echo "！！ 无法解析稳定版本: $RAW_BASE"; exit 1 ;; esac
-              BASE="v${MAJOR}.${MINOR}.$((PATCH + 1))"
+              case "$MAJOR.$MINOR.$PATCH" in *[!0-9.]*|'') echo "！！ 无法解析稳定版本: $BASE"; exit 1 ;; esac
               ;;
             *)
-              echo "！！ 版本号常量必须是 vX.Y-rc.N 或 vX.Y.Z: $RAW_BASE"; exit 1
+              echo "！！ 版本号常量必须是 vX.Y-rc.N-dev.M 或 vX.Y.Z-dev.M: $RAW"; exit 1
               ;;
           esac
           # 同一 BASE 的 dev 序号从 GitHub 滚动 dev Release 的 name 读取并 +1;
