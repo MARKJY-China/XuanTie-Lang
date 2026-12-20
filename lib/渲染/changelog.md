@@ -1,5 +1,14 @@
 # 渲染库 Changelog
 
+## v1.3.15
+
+**修复（IME 适配基础）**
+
+- `设输入法启用`（`XT_IME_Enable`）：获焦改用 `ImmAssociateContextEx(hwnd, NULL, IACE_DEFAULT)` 恢复窗口默认输入上下文；旧实现把 `ImmGetContext` 的临时 HIMC 存起来再以 `flags=0` 传回，句柄语义错误且恢复不可靠。窗口重建/首次调用自动重置 IME 状态。
+- `设输入法位置`（`XT_SetIMEPos`）：候选窗定位改用 `GetWindowHandle()` 取本程序窗口，不再依赖 `GetForegroundWindow()`（窗口失活或被遮挡时会投给别的窗口）。
+- IME 窗口过程：处理 `WM_IME_SETCONTEXT` 去掉系统默认组合窗位（组合串由应用内联自绘，候选窗仍由系统显示）；`WM_IME_COMPOSITION` 带 `GCS_RESULTSTR` 时结束旧预编辑串（同一消息带新的 `GCS_COMPSTR` 时继续读取，兼容部分日文 IME 连续组合）；窗口失去焦点（`WM_KILLFOCUS`）清空组合串。
+- 同步 `渲染.xt` 头注释为 v1.3.15（与 `tiepm.toml` 恢复一致）。
+
 ## v1.3.14
 
 **内部**

@@ -59,8 +59,10 @@ GSC(Go 种子编译器)可执行文件永远命名为 `xt_gsc.exe`;XTC(玄铁自
 - 绝不选择 `oauth2` 账号；若仍出现账号选择窗口，立即终止当前命令并检查上述配置，不得等待或代选；token 仅在内存中使用，不写入日志、文件或提交。
 
 # Commit Message Format (永久规矩,2026-09-26 用户立)
-提交信息的**第一行是 title,必须简洁清晰**,格式为 `类型标识: 一句话说明这次提交主要做什么`。
+提交信息的**第一行是 title,必须简洁清晰**,格式为 `类型标识(范围): 一句话说明这次提交主要做什么`。
 - 类型标识用:`fix` / `feat` / `docs` / `refactor` / `perf` / `test` / `chore` / `build` 等(冒号后留一个空格)。
+- **必须带范围 scope**:纯编译器/运行时改动写 `feat(compiler): …` / `fix(runtime): …`;其他模块写对应范围(如 `feat(nui):`、`fix(lsp):`、`feat(ide):`、`docs:`);禁止把编译器/运行时与 NUI/LSP/文档混在同一个提交里导致 Release 变更摘要无法界定范围。
+- dev Release 正文的「新增/修复/性能」**只收录**第一行 scope 为 `compiler` 或 `runtime` 且文件命中 `tools/dev-scope.mjs` 的 `feat`/`fix`/`perf` 提交;其余一律归入「其他改动」。
 - **禁止把详细说明塞进第一行**:不写"① … ② … ③ …"式长枚举,不贴数据、不列文件清单、不堆验证证据。
 - 详细说明写在**首行之后的正文**:空一行,再分段列出改动点、根因、验证证据(回归结果、自举链指纹等)。
 - 本规则**不追溯**历史提交,自立的当次提交起生效。
@@ -196,7 +198,7 @@ GSC(Go 种子编译器)可执行文件永远命名为 `xt_gsc.exe`;XTC(玄铁自
 ## 发布通道与四分支（永久规则，2026-11-19 用户立）
 
 - **四分支**：`develop` = dev 通道，`master` = rc 通道，`stable` = stable 通道，`hotfix` = P0 热修短分支（从 stable 切出，修完回合 stable 并同步 master）；日常修复只进 develop，CI 绿后合 master，soak/无 P0 后合 stable。
-- **dev**：push `develop` → dev 滚动构建（prerelease tag `dev` + `latest-dev.json`）；dev 版本号格式 `v<当前 RC 版本>-<YYYYMMDD>.<sha7>`（例 `v1.0-rc.5-20261119.9ce4191`），永远不覆盖 `/releases/latest`，不签名/不公证，保留最近 14 天或最近 5 个。
+- **dev**：push `develop` → dev 滚动构建（prerelease tag `dev` + `latest-dev.json`）；dev 版本号格式 `v<最新已发布 RC 的下一版本号>-dev.<N>`（例 `v1.0-rc.7-dev.1`），源码版本常量写同一基准 + 本地 dev 序号（新基准从 1 计起，如 `v1.0-rc.7-dev.1`），永远不覆盖 `/releases/latest`，不签名/不公证，保留最近 14 天或最近 5 个。
 - **rc**：`master` 打正常短版本 `v1.0-rc.5`（不带日期序号）；预发布阶段可更新 `latest.json`，v1.0.0 起 rc 只写 `latest-rc.json`。
 - **stable/hotfix**：`stable` 打 `v1.0.x`；`latest.json` 默认通道由 stable/hotfix 独占（channel=stable）。hotfix 只允许 P0，从 stable 切 `hotfix` 短分支修完并走同样 CI，回合 stable 后再同步 master。
 - **升级器**：默认 stable；`xtc 升级 --通道 dev` 才拿 dev；`xtc 升级 --版本 <tag>` 用于钉版本/回滚；不再依赖系统 `curl`。

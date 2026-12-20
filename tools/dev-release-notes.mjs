@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 // dev Release 变更摘要:对比「当前 GitHub Latest Release」与本次 dev 构建提交。
 // 输入 git 历史(workflow 需 fetch-depth: 0),输出一段 Markdown 追加到 Release 正文。
-// 口径:「新增/修复/性能」只收编译器/运行时提交(范围见 tools/dev-scope.mjs);
-// 其余提交(IDE/lib/LSP/site/bench/工具链周边、chore/docs/test/refactor/revert 等)
-// 统一放末尾小字「其他改动」。
+// 口径:「新增/修复/性能」只收 scope 为 compiler/runtime 且文件命中 tools/dev-scope.mjs
+// 的 feat/fix/perf 提交(如 `feat(compiler): ...` / `fix(runtime): ...`);
+// 其余提交(IDE/lib/LSP/site/bench/工具链周边、无 scope/scope 非 compiler|runtime、
+// chore/docs/test/refactor/revert 等)统一放末尾小字「其他改动」。
 //
 // 用法:
 //   node tools/dev-release-notes.mjs --latest v1.0-rc.5 --head <sha> \
-//     --version v1.0-rc.6-dev.1 --repo owner/repo --out dev-changes.md
+//     --version v1.0-rc.7-dev.1 --repo owner/repo --out dev-changes.md
 // 没有 --latest/Release 时输出“首次 dev 构建,无 Latest 基线”的说明,不报错。
 import { execFileSync, spawnSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
@@ -69,14 +70,15 @@ function commitFiles(sha) {
   }
 }
 
-// 只有编译器/运行时提交才能进入 新增/修复/性能;
-// 其余(IDE/lib/LSP/site/bench/工具链周边,以及 chore/docs/test/refactor/revert 等)
-// 统一归末尾小字「其他改动」。
+// 只有 scope 明确为 compiler/runtime 且文件命中编译器/运行时路径的提交才能进入新增/修复/性能;
+// 混合提交(scope 为 nui/lsp/ide 等或无 scope)一律归入其他改动,避免把非编译器改动算进编译器更新。
 function classify(title, scope) {
   if (scope !== 'compiler') return { group: '其他改动', title };
-  const m = /^([a-zA-Z]+)(?:\([^)]*\))?!?:\s*(.*)$/.exec(title);
+  const m = /^([a-zA-Z]+)(?:\(([^)]*)\))?!?:\s*(.*)$/.exec(title);
   if (!m) return { group: '其他改动', title };
   const kind = m[1].toLowerCase();
+  const titleScope = (m[2] || '').trim().toLowerCase();
+  if (titleScope !== 'compiler' && titleScope !== 'runtime') return { group: '其他改动', title };
   if (kind === 'feat') return { group: '新增', title };
   if (kind === 'fix') return { group: '修复', title };
   if (kind === 'perf') return { group: '性能', title };

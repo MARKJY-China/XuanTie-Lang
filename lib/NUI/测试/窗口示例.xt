@@ -1,4 +1,4 @@
-// NUI 窗口示例:真实开一个 raylib 窗口显示 界面.xtui
+// NUI 窗口示例:真实开一个 raylib 窗口显示 界面.nui
 // 运行(在仓库根目录):build\xtc_s4.exe pao lib\NUI\测试\窗口示例.xt
 // 需用户本机运行(会创建窗口);会自动收集 NUI 信号处理函。
 引 "../NUI.xt" 予 NUI
@@ -16,9 +16,11 @@
     进度条1.值 = 值
 }
 
+
 NUI.初始化()
-// .xtui 由编译器默认嵌入可执行文件,字面量路径按源文件目录解析(运行期不再依赖工作目录里的界面文件)
-设 字体路径 = "../../assets/HarmonyOS_Sans_SC_Regular.ttf"
-若 文件.存在?("assets/HarmonyOS_Sans_SC_Regular.ttf") { 字体路径 = "assets/HarmonyOS_Sans_SC_Regular.ttf" }
-设 窗 = NUI.加载界面带选项("./界面.xtui", {"窗口": 真, "字体": 字体路径})
+// .nui 由编译器默认嵌入可执行文件,字面量路径按源文件目录解析(运行期不再依赖工作目录里的界面文件)
+// 字体用 导入字体 编进二进制:从 lib/NUI/测试 到仓库根 assets 需上溯三级;运行期不再依赖工作目录/pao 临时目录
+设 字体路径 = NUI.导入字体("../../../assets/HarmonyOS_Sans_SC_Regular.ttf")
+设 窗 = NUI.加载界面带选项("./界面.nui", {"窗口": 真, "字体": 字体路径})
 NUI.运行()
+

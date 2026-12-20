@@ -1,35 +1,34 @@
 {
-  "windows": [
+  "name": "测试窗口",
+  "title": "测试窗口",
+  "width": 300,
+  "height": 200,
+  "background": "#F7F7F7",
+  "interfaces": [
     {
-      "name": "主窗口",
-      "title": "主窗口",
-      "width": 300,
-      "height": 200,
+      "name": "主界面",
+      "title": "主界面",
       "background": "#F7F7F7",
-      "code": "src/主窗口.xt",
       "components": [
         {
           "id": "主标题",
           "type": "文本",
           "layout": { "x": 16, "y": 16, "w": 200, "h": 32 },
-          "props": { "内容": "主窗口内容" },
+          "props": { "内容": "主界面内容" },
           "children": []
         }
       ]
     },
     {
-      "name": "设置窗口",
-      "title": "设置",
-      "width": 320,
-      "height": 180,
+      "name": "设置界面",
+      "title": "设置界面",
       "background": "#FFFFFF",
-      "code": "src/设置窗口.xt",
       "components": [
         {
           "id": "标题1",
           "type": "文本",
           "layout": { "x": 16, "y": 16, "w": 240, "h": 32 },
-          "props": { "内容": "设置页", "字号": 16, "字色": "#222222" },
+          "props": { "内容": "设置界面内容", "字号": 16, "字色": "#222222" },
           "children": []
         },
         {

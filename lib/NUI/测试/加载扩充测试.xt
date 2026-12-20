@@ -12,7 +12,7 @@
 }
 
 NUI.初始化()
-设 窗 = NUI.加载界面带选项("lib/NUI/测试/界面扩充.xtui", {"字体": "assets/HarmonyOS_Sans_SC_Regular.ttf"})
+设 窗 = NUI.加载界面带选项("lib/NUI/测试/界面扩充.nui", {"字体": "assets/HarmonyOS_Sans_SC_Regular.ttf"})
 
 设 标 = NUI.取控件(窗, "标题1")
 设 滚 = NUI.取控件(窗, "滚筒1")

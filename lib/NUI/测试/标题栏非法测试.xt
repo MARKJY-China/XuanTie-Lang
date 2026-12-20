@@ -1,0 +1,5 @@
+// nativeTitleBar=false 时 titleBar 出现不支持的字段必须明确报错退出(不静默忽略)
+引 "../NUI.xt" 予 NUI
+
+NUI.初始化()
+NUI.加载界面带选项("lib/NUI/测试/标题栏非法.nui", {})

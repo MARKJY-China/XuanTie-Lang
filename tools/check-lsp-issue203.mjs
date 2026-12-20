@@ -141,6 +141,13 @@ async function main() {
       check('ruo 排序 若 优先于 弱', !!ruo && !!weak && String(ruo.sortText) < String(weak.sortText), `若=${ruo?.sortText} 弱=${weak?.sortText}`)
     }
     {
+      const items = await completion('zhen', 0, 4)
+      const truth = items.find((x) => x.label === '真')
+      const integerType = items.find((x) => x.label === '整')
+      check('zhen 补全包含 真/整', !!truth && !!integerType)
+      check('zhen 排序 真 优先于 整', !!truth && !!integerType && String(truth.sortText) < String(integerType.sortText), `真=${truth?.sortText} 整=${integerType?.sortText}`)
+    }
+    {
       const text = ['函 取列表(): 数组 {', '    返 [1, 2, 3]', '}', '取列表().'].join('\n')
       const items = await completion(text, 3, '取列表().'.length)
       const labels = new Set(items.map((x) => x.label))

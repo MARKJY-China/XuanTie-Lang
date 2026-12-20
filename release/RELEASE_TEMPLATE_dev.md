@@ -7,7 +7,7 @@ dev 通道发布说明模板。
   - dev 的 GitHub Release 正文由 dev.yml 在每次构建时自动生成,不会读取本模板;
   - 本模板用于“需要人工写一份更完整的 dev 说明”的场景:复制为
     release/RELEASE_<dev 版本>.md 并提交(非编译器/运行时改动不触发 dev 构建,见 dev.yml 与 tools/dev-scope.mjs);
-  - dev 版本号格式:v<下一个待发布版本>-dev.<N>(如 v1.0-rc.6-dev.1);同一基准版本内 N 递增,基准变化时重置为 1;dev.yml 构建前会把版本常量临时 patch 成该版本,所以 -V 与 MANIFEST 都自洽;
+  - dev 版本号格式:v<最新已发布 RC 的下一版本号>-dev.<N>(如 v1.0-rc.7-dev.1);源码版本常量写同一基准 + 本地 dev 序号(新 RC 基准从 1 计起,如 v1.0-rc.7-dev.1),dev.yml 直接取该基准不再 +1;同一基准版本内 N 递增,基准变化时重置为 1;dev.yml 构建前会把版本常量临时 patch 成该版本,所以 -V 与 MANIFEST 都自洽;
     滚动 tag 固定为 `dev`(prerelease),不是版本号;
   - 本模板只解释“这一滚”的差异;版本/提交/日期等事实字段以 latest-dev.json 为准。
 -->

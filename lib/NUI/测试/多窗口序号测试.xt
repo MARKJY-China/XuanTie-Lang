@@ -4,7 +4,7 @@
 设 检查项 = []
 
 NUI.初始化()
-设 窗 = NUI.加载界面带选项("lib/NUI/测试/多窗口.xtui", {"窗口序号": 1, "字体": "assets/HarmonyOS_Sans_SC_Regular.ttf"})
+设 窗 = NUI.加载界面带选项("lib/NUI/测试/多窗口.nui", {"窗口序号": 1, "字体": "assets/HarmonyOS_Sans_SC_Regular.ttf"})
 检查项.追加(["按窗口序号选中设置窗口", 窗.名称 == "设置窗口"])
 检查项.追加(["窗口序号窗口标题", 窗.标题 == "设置"])
 

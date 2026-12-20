@@ -32,4 +32,14 @@
 /* 内置 PNG 解码(无外部依赖) */
 #define LV_USE_LODEPNG 1
 
+/* 背景多色渐变支持最多 8 个色标(LVGL 默认 2) */
+#define LV_GRADIENT_MAX_STOPS 8
+
+/* 任意角度线性渐变(复数渐变路径):默认 0 时 LV_GRAD_DIR_LINEAR 会退化成横向渐变,
+   角度与设计器预览不一致;开启后多色标 + 任意角度线性渐变按 start/end 向量正确绘制 */
+#define LV_USE_DRAW_SW_COMPLEX_GRADIENTS 1
+
+/* LVGL 刷新周期默认 33ms(约 30fps),窗口/动画明显卡顿;改为 15ms(~66fps) 配合 120Hz 主循环 */
+#define LV_DEF_REFR_PERIOD 15
+
 #endif /* LV_CONF_H */

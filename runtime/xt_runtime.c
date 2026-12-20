@@ -3469,7 +3469,7 @@ static char* xt_utf16_to_utf8(const wchar_t* wstr) {
 }
 #endif
 
-/* ==================== 编译期嵌入资源(.xtui 等) ==================== */
+/* ==================== 编译期嵌入资源(.nui 等) ==================== */
 typedef struct {
     char* path;
     const unsigned char* data;
@@ -3512,7 +3512,7 @@ void xt_embed_register(const char* path, const unsigned char* data, size_t len) 
     g_embed_count++;
 }
 
-static int xt_embed_find(const char* path, const unsigned char** out_data, size_t* out_len) {
+int xt_embed_lookup(const char* path, const unsigned char** out_data, size_t* out_len) {
     if (!path) return 0;
     for (size_t i = 0; i < g_embed_count; i++) {
         if (g_embed_resources[i].path && strcmp(g_embed_resources[i].path, path) == 0) {
@@ -3578,7 +3578,7 @@ XTValue xt_file_read(XTValue path_val) {
         XTString* p = (XTString*)path_val;
         const unsigned char* data = NULL;
         size_t len = 0;
-        if (xt_embed_find(p->data, &data, &len)) {
+        if (xt_embed_lookup(p->data, &data, &len)) {
             XTString* content = xt_string_new_len((const char*)data, len);
             return (XTValue)xt_result_new(1, (void*)content, NULL);
         }
@@ -3692,6 +3692,7 @@ XTValue xt_file_exists(XTValue path_val) {
     if (obj->type_id != XT_TYPE_STRING) return XT_FALSE;
     XTString* path = (XTString*)path_val;
     if (!path->data) return XT_FALSE;
+    if (xt_embed_lookup(path->data, NULL, NULL)) return XT_TRUE;
 
 #ifdef _WIN32
     wchar_t* wpath = xt_utf8_to_utf16(path->data);
@@ -3790,6 +3791,15 @@ XTValue xt_file_info(XTValue path_val) {
         return dict;
     }
     XTString* path = (XTString*)path_val;
+    if (xt_embed_lookup(path->data, NULL, NULL)) {
+        xt_dict_set_bool(dict, "存在", 1);
+        xt_dict_set_bool(dict, "是文件", 1);
+        xt_dict_set_bool(dict, "是目录", 0);
+        xt_dict_set_cstr(dict, "类型", "文件");
+        xt_dict_set_int(dict, "错误码", 0);
+        xt_dict_set_cstr(dict, "错误", "");
+        return dict;
+    }
     int is_dir = 0, is_reg = 0;
     int err = xt_path_stat(path->data, &is_dir, &is_reg);
     if (err == 0) {
@@ -3816,14 +3826,18 @@ XTValue xt_file_info(XTValue path_val) {
 // 文件.是文件?/是目录?:只做精确类型判定,不存在/无权限均返假
 XTValue xt_file_is_file(XTValue path_val) {
     if (!xt_is_real_ptr(path_val) || ((XTObject*)path_val)->type_id != XT_TYPE_STRING) return XT_FALSE;
+    XTString* path = (XTString*)path_val;
+    if (xt_embed_lookup(path->data, NULL, NULL)) return XT_TRUE;
     int is_dir = 0, is_reg = 0;
-    return xt_path_stat(((XTString*)path_val)->data, &is_dir, &is_reg) == 0 && is_reg ? XT_TRUE : XT_FALSE;
+    return xt_path_stat(path->data, &is_dir, &is_reg) == 0 && is_reg ? XT_TRUE : XT_FALSE;
 }
 
 XTValue xt_file_is_dir(XTValue path_val) {
     if (!xt_is_real_ptr(path_val) || ((XTObject*)path_val)->type_id != XT_TYPE_STRING) return XT_FALSE;
+    XTString* path = (XTString*)path_val;
+    if (xt_embed_lookup(path->data, NULL, NULL)) return XT_FALSE;
     int is_dir = 0, is_reg = 0;
-    return xt_path_stat(((XTString*)path_val)->data, &is_dir, &is_reg) == 0 && is_dir ? XT_TRUE : XT_FALSE;
+    return xt_path_stat(path->data, &is_dir, &is_reg) == 0 && is_dir ? XT_TRUE : XT_FALSE;
 }
 
 // --- 字节流 (Bytes) 实现 ---
@@ -5526,6 +5540,10 @@ static int _xt_stat_path(XTString* p, int64_t* out_size, int64_t* out_mtime) {
 XTValue xt_file_size(XTValue path_val) {
     XTString* p = _xt_path_of(path_val);
     if (!p) return (XTValue)xt_result_new(0, NULL, (void*)xt_string_new("路径无效"));
+    size_t elen = 0;
+    if (xt_embed_lookup(p->data, NULL, &elen)) {
+        return (XTValue)xt_result_new(1, (void*)XT_FROM_INT((int64_t)elen), NULL);
+    }
     int64_t sz = 0, mt = 0;
     if (_xt_stat_path(p, &sz, &mt) != 0) return (XTValue)xt_result_new(0, NULL, (void*)xt_string_new("无法获取文件信息"));
     return (XTValue)xt_result_new(1, (void*)XT_FROM_INT(sz), NULL);

@@ -1,0 +1,10 @@
+{
+  "name": "非法标题栏",
+  "width": 320,
+  "height": 200,
+  "nativeTitleBar": false,
+  "titleBar": { "不存在": "#FFFFFF" },
+  "interfaces": [
+    { "name": "主界面", "components": [] }
+  ]
+}
