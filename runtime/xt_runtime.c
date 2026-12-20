@@ -104,6 +104,7 @@ static int g_main_thread_id_set = 0;
 XTArena* xt_arena_new_raw(size_t size);
 XTArena* xt_arena_new(XTValue size_val);
 XTValue xt_arena_capacity(XTArena* arena);
+static void arena_stat_note_string(const char* data, size_t len, int from_concat);
 void* xt_arena_alloc_raw(size_t size);
 void* xt_arena_alloc(size_t size, uint32_t type_id);
 static uint64_t xt_hash_value(XTValue val);
@@ -932,6 +933,7 @@ XTString* xt_string_new_len(const char* data, size_t len) {
         memcpy(s->data, data, len);
         s->data[len] = '\0'; // 强制 NULL 结尾，确保兼容 FFI
     }
+    arena_stat_note_string(s->data, len, 0);
     return s;
 }
 
@@ -1287,12 +1289,399 @@ void xt_print_float(double val) {
     printf("%g\n", val);
 }
 
+// ===== Arena 诊断统计（M1：XT_ARENA_STATS / XT_ARENA_TRACE）=====
+// 仅诊断，默认关闭；不改变编译产物与行为。
+//   XT_ARENA_STATS=1 : 销毁 Arena 时向 stderr 输出容量/已用/分配类型/大小分桶/Top 尺寸
+//   XT_ARENA_TRACE=1 : 额外在每次 xt_arena_mark(阶段) 时即时输出一行（并含 summary）
+// 说明：alloc 统计含所有 xt_arena_alloc_raw（含对象头）；objects 是其中经
+// xt_arena_alloc 建对象的子集；扩容链块本身的容量只体现在 capacity/used。
+#define XT_ARENA_STAT_PHASES  24
+#define XT_ARENA_STAT_TYPES   32
+#define XT_ARENA_STAT_BUCKETS 10
+#define XT_ARENA_STAT_TOP     8
+#define XT_ARENA_STAT_STR_BUCKETS 8
+#define XT_ARENA_STAT_STR_SLOTS   4096
+#define XT_ARENA_STAT_STR_SAMPLE  32
+#define XT_ARENA_STAT_STR_STEP    16   /* 内容取样步长:每 16 个字符串取 1 个 */
+
+typedef struct {
+    unsigned long long hash;
+    unsigned long long count;
+    size_t len;
+    char sample[XT_ARENA_STAT_STR_SAMPLE + 1];
+} XTArenaStrSlot;
+
+typedef struct {
+    char name[40];
+    size_t used;
+    size_t capacity;
+    int blocks;
+    unsigned long long str_count;
+    size_t str_chars;
+} XTArenaPhaseStat;
+
+static struct {
+    int ready;
+    int enabled;
+    int trace;
+    unsigned long long allocs;
+    unsigned long long objs;
+    size_t alloc_bytes;
+    size_t obj_bytes;
+    unsigned long long type_count[XT_ARENA_STAT_TYPES];
+    size_t type_bytes[XT_ARENA_STAT_TYPES];
+    unsigned long long bucket_count[XT_ARENA_STAT_BUCKETS];
+    size_t bucket_bytes[XT_ARENA_STAT_BUCKETS];
+    size_t top_size[XT_ARENA_STAT_TOP];
+    unsigned long long top_count[XT_ARENA_STAT_TOP];
+    int top_n;
+    unsigned long long str_count;
+    size_t str_chars;
+    unsigned long long str_new_count;
+    size_t str_new_chars;
+    unsigned long long str_concat_count;
+    size_t str_concat_chars;
+    unsigned long long str_len_count[XT_ARENA_STAT_STR_BUCKETS];
+    size_t str_len_chars[XT_ARENA_STAT_STR_BUCKETS];
+    XTArenaStrSlot str_slots[XT_ARENA_STAT_STR_SLOTS];
+    XTArenaPhaseStat phases[XT_ARENA_STAT_PHASES];
+    int phase_n;
+    size_t last_used;
+} g_arena_stat;
+
+static const char* const g_arena_bucket_names[XT_ARENA_STAT_BUCKETS] = {
+    "<=64B", "<=256B", "<=1K", "<=4K", "<=16K",
+    "<=64K", "<=256K", "<=1M", "<=4M", ">4M"
+};
+static const char* const g_arena_str_bucket_names[XT_ARENA_STAT_STR_BUCKETS] = {
+    "0", "1-4", "5-8", "9-16", "17-32", "33-64", "65-128", ">128"
+};
+
+static const char* arena_stat_type_name(int id) {
+    switch (id) {
+        case XT_TYPE_INT: return "int";
+        case XT_TYPE_FLOAT: return "float";
+        case XT_TYPE_STRING: return "string";
+        case XT_TYPE_BOOL: return "bool";
+        case XT_TYPE_ARRAY: return "array";
+        case XT_TYPE_DICT: return "dict";
+        case XT_TYPE_INSTANCE: return "instance";
+        case XT_TYPE_RESULT: return "result";
+        case XT_TYPE_FUNCTION: return "function";
+        case XT_TYPE_BYTES: return "bytes";
+        case XT_TYPE_TASK: return "task";
+        case XT_TYPE_CHANNEL: return "channel";
+        case XT_TYPE_ARENA: return "arena";
+        case XT_TYPE_SOCKET: return "socket";
+        case XT_TYPE_FILE: return "file";
+        case XT_TYPE_HANDLE: return "handle";
+        case XT_TYPE_PROCESS: return "process";
+        case XT_TYPE_BYTES_VIEW: return "bytes_view";
+        default: return "other";
+    }
+}
+
+static int arena_stat_bucket(size_t sz) {
+    if (sz <= 64) return 0;
+    if (sz <= 256) return 1;
+    if (sz <= 1024) return 2;
+    if (sz <= 4096) return 3;
+    if (sz <= 16384) return 4;
+    if (sz <= 65536) return 5;
+    if (sz <= 262144) return 6;
+    if (sz <= 1048576) return 7;
+    if (sz <= 4194304) return 8;
+    return 9;
+}
+
+static void arena_stat_init(void) {
+    if (g_arena_stat.ready) return;
+    g_arena_stat.ready = 1;
+    const char* e = getenv("XT_ARENA_STATS");
+    const char* t = getenv("XT_ARENA_TRACE");
+    g_arena_stat.trace = (t && t[0] && strcmp(t, "0") != 0);
+    g_arena_stat.enabled = g_arena_stat.trace || (e && e[0] && strcmp(e, "0") != 0);
+}
+
+static void arena_stat_totals(XTArena* arena, size_t* out_used, size_t* out_cap, int* out_blocks) {
+    size_t used = 0, cap = 0;
+    int blocks = 0;
+    XTArena* cur = arena;
+    while (cur) {
+        used += cur->offset;
+        cap += cur->size;
+        blocks++;
+        cur = cur->next;
+    }
+    *out_used = used;
+    *out_cap = cap;
+    *out_blocks = blocks;
+}
+
+static void arena_stat_note_alloc(size_t size) {
+    if (!g_arena_stat.enabled) return;
+    g_arena_stat.allocs++;
+    g_arena_stat.alloc_bytes += size;
+    int b = arena_stat_bucket(size);
+    g_arena_stat.bucket_count[b]++;
+    g_arena_stat.bucket_bytes[b] += size;
+
+    // 保留 Top N 种"不同大小"的分配（按大小降序），用于识别巨型字符串/数组
+    int i;
+    for (i = 0; i < g_arena_stat.top_n; i++) {
+        if (g_arena_stat.top_size[i] == size) {
+            g_arena_stat.top_count[i]++;
+            return;
+        }
+    }
+    if (g_arena_stat.top_n < XT_ARENA_STAT_TOP) {
+        i = g_arena_stat.top_n++;
+    } else if (size > g_arena_stat.top_size[XT_ARENA_STAT_TOP - 1]) {
+        i = XT_ARENA_STAT_TOP - 1;
+    } else {
+        return;
+    }
+    g_arena_stat.top_size[i] = size;
+    g_arena_stat.top_count[i] = 1;
+    while (i > 0 && g_arena_stat.top_size[i] > g_arena_stat.top_size[i - 1]) {
+        size_t ts = g_arena_stat.top_size[i - 1];
+        unsigned long long tc = g_arena_stat.top_count[i - 1];
+        g_arena_stat.top_size[i - 1] = g_arena_stat.top_size[i];
+        g_arena_stat.top_count[i - 1] = g_arena_stat.top_count[i];
+        g_arena_stat.top_size[i] = ts;
+        g_arena_stat.top_count[i] = tc;
+        i--;
+    }
+}
+
+static void arena_stat_note_obj(size_t size, uint32_t type_id) {
+    if (!g_arena_stat.enabled) return;
+    g_arena_stat.objs++;
+    g_arena_stat.obj_bytes += size;
+    if (type_id < XT_ARENA_STAT_TYPES) {
+        g_arena_stat.type_count[type_id]++;
+        g_arena_stat.type_bytes[type_id] += size;
+    }
+}
+
+static int arena_stat_str_len_bucket(size_t len) {
+    if (len == 0) return 0;
+    if (len <= 4) return 1;
+    if (len <= 8) return 2;
+    if (len <= 16) return 3;
+    if (len <= 32) return 4;
+    if (len <= 64) return 5;
+    if (len <= 128) return 6;
+    return 7;
+}
+
+// 字符串内容/长度画像:在 xt_string_new_len 与 xt_concat_raw 慢路径各调用一次。
+// 长度分布全量统计;内容按 1/16 抽样进定长哈希表(线性探测 8 格,低计数槽可被替换),
+// 用于回答"上亿个字符串到底是什么"。
+static void arena_stat_note_string(const char* data, size_t len, int from_concat) {
+    if (!g_arena_stat.enabled || !data) return;
+    g_arena_stat.str_count++;
+    g_arena_stat.str_chars += len;
+    if (from_concat) {
+        g_arena_stat.str_concat_count++;
+        g_arena_stat.str_concat_chars += len;
+    } else {
+        g_arena_stat.str_new_count++;
+        g_arena_stat.str_new_chars += len;
+    }
+    int b = arena_stat_str_len_bucket(len);
+    g_arena_stat.str_len_count[b]++;
+    g_arena_stat.str_len_chars[b] += len;
+
+    if ((g_arena_stat.str_count & (XT_ARENA_STAT_STR_STEP - 1)) != 0) return;
+    unsigned long long h = 1469598103934665603ULL;
+    size_t hn = (len < 128) ? len : 128;
+    size_t i;
+    for (i = 0; i < hn; i++) {
+        h ^= (unsigned char)data[i];
+        h *= 1099511628211ULL;
+    }
+    h ^= (unsigned long long)len * 1099511628211ULL;
+
+    size_t slen = (len < XT_ARENA_STAT_STR_SAMPLE) ? len : XT_ARENA_STAT_STR_SAMPLE;
+    size_t idx = (size_t)(h & (XT_ARENA_STAT_STR_SLOTS - 1));
+    int probe;
+    for (probe = 0; probe < 8; probe++) {
+        XTArenaStrSlot* slot = &g_arena_stat.str_slots[idx];
+        if (slot->count == 0) {
+            slot->hash = h;
+            slot->len = len;
+            memcpy(slot->sample, data, slen);
+            slot->sample[slen] = '\0';
+            slot->count = 1;
+            return;
+        }
+        if (slot->hash == h && slot->len == len &&
+            memcmp(slot->sample, data, slen) == 0) {
+            slot->count++;
+            return;
+        }
+        if (slot->count < 16) {
+            slot->hash = h;
+            slot->len = len;
+            memcpy(slot->sample, data, slen);
+            slot->sample[slen] = '\0';
+            slot->count = 1;
+            return;
+        }
+        idx = (idx + 1) & (XT_ARENA_STAT_STR_SLOTS - 1);
+    }
+}
+
+static void arena_stat_emit_mark(const char* name, int trace) {
+    size_t used = 0, cap = 0;
+    int blocks = 0;
+    if (g_current_arena) arena_stat_totals(g_current_arena, &used, &cap, &blocks);
+    size_t delta = (used >= g_arena_stat.last_used) ? (used - g_arena_stat.last_used) : 0;
+    g_arena_stat.last_used = used;
+    if (g_arena_stat.phase_n < XT_ARENA_STAT_PHASES) {
+        XTArenaPhaseStat* p = &g_arena_stat.phases[g_arena_stat.phase_n++];
+        strncpy(p->name, name ? name : "(phase)", sizeof(p->name) - 1);
+        p->name[sizeof(p->name) - 1] = '\0';
+        p->used = used;
+        p->capacity = cap;
+        p->blocks = blocks;
+        p->str_count = g_arena_stat.str_count;
+        p->str_chars = g_arena_stat.str_chars;
+    }
+    if (trace) {
+        fprintf(stderr, "[arena] phase %02d %-16s used=%.2fMB (+%.2fMB) cap=%.2fMB blocks=%d\n",
+                g_arena_stat.phase_n, name ? name : "(phase)",
+                used / 1048576.0, delta / 1048576.0, cap / 1048576.0, blocks);
+    }
+}
+
+static void arena_stat_print(XTArena* arena) {
+    size_t used = 0, cap = 0;
+    int blocks = 0;
+    arena_stat_totals(arena, &used, &cap, &blocks);
+    fprintf(stderr,
+            "[arena] summary capacity=%.2fMB used=%.2fMB blocks=%d allocs=%llu requested=%.2fMB objects=%llu object_bytes=%.2fMB\n",
+            cap / 1048576.0, used / 1048576.0, blocks,
+            g_arena_stat.allocs, g_arena_stat.alloc_bytes / 1048576.0,
+            g_arena_stat.objs, g_arena_stat.obj_bytes / 1048576.0);
+
+    if (g_arena_stat.phase_n > 0) {
+        fprintf(stderr, "[arena] phases:\n");
+        size_t prev = 0;
+        unsigned long long prev_str = 0;
+        int i;
+        for (i = 0; i < g_arena_stat.phase_n; i++) {
+            XTArenaPhaseStat* p = &g_arena_stat.phases[i];
+            size_t delta = (p->used >= prev) ? (p->used - prev) : 0;
+            unsigned long long dstr = (p->str_count >= prev_str) ? (p->str_count - prev_str) : 0;
+            fprintf(stderr, "[arena]   #%02d %-16s used=%.2fMB (+%.2fMB) cap=%.2fMB blocks=%d strs=+%llu\n",
+                    i + 1, p->name, p->used / 1048576.0, delta / 1048576.0,
+                    p->capacity / 1048576.0, p->blocks, dstr);
+            prev = p->used;
+            prev_str = p->str_count;
+        }
+    }
+
+    fprintf(stderr, "[arena] types:");
+    int any = 0;
+    int i;
+    for (i = 0; i < XT_ARENA_STAT_TYPES; i++) {
+        if (g_arena_stat.type_count[i] == 0) continue;
+        fprintf(stderr, " %d(%s)=%llu/%.2fMB", i, arena_stat_type_name(i),
+                g_arena_stat.type_count[i], g_arena_stat.type_bytes[i] / 1048576.0);
+        any = 1;
+    }
+    if (!any) fprintf(stderr, " (none)");
+    fprintf(stderr, "\n");
+
+    fprintf(stderr, "[arena] sizes:");
+    for (i = 0; i < XT_ARENA_STAT_BUCKETS; i++) {
+        if (g_arena_stat.bucket_count[i] == 0) continue;
+        fprintf(stderr, " %s=%llu/%.2fMB", g_arena_bucket_names[i],
+                g_arena_stat.bucket_count[i], g_arena_stat.bucket_bytes[i] / 1048576.0);
+    }
+    fprintf(stderr, "\n");
+
+    fprintf(stderr, "[arena] top:");
+    for (i = 0; i < g_arena_stat.top_n; i++) {
+        fprintf(stderr, " %.3fMB x%llu", g_arena_stat.top_size[i] / 1048576.0,
+                g_arena_stat.top_count[i]);
+    }
+    fprintf(stderr, "\n");
+
+    fprintf(stderr,
+            "[arena] strings: count=%llu chars=%.2fMB (new=%llu/%.2fMB concat=%llu/%.2fMB)\n",
+            g_arena_stat.str_count, g_arena_stat.str_chars / 1048576.0,
+            g_arena_stat.str_new_count, g_arena_stat.str_new_chars / 1048576.0,
+            g_arena_stat.str_concat_count, g_arena_stat.str_concat_chars / 1048576.0);
+    fprintf(stderr, "[arena] string_lens:");
+    for (i = 0; i < XT_ARENA_STAT_STR_BUCKETS; i++) {
+        if (g_arena_stat.str_len_count[i] == 0) continue;
+        fprintf(stderr, " %s=%llu/%.2fMB", g_arena_str_bucket_names[i],
+                g_arena_stat.str_len_count[i], g_arena_stat.str_len_chars[i] / 1048576.0);
+    }
+    fprintf(stderr, "\n");
+
+    // 内容抽样 Top 12
+    typedef struct { unsigned long long count; size_t len; char sample[XT_ARENA_STAT_STR_SAMPLE + 1]; } TopStr;
+    TopStr tops[12];
+    memset(tops, 0, sizeof(tops));
+    for (i = 0; i < XT_ARENA_STAT_STR_SLOTS; i++) {
+        XTArenaStrSlot* s = &g_arena_stat.str_slots[i];
+        if (s->count == 0) continue;
+        int j;
+        for (j = 0; j < 12; j++) {
+            if (s->count > tops[j].count) {
+                int k;
+                for (k = 11; k > j; k--) tops[k] = tops[k - 1];
+                tops[j].count = s->count;
+                tops[j].len = s->len;
+                memcpy(tops[j].sample, s->sample, sizeof(tops[j].sample));
+                break;
+            }
+        }
+    }
+    fprintf(stderr, "[arena] top_strings (sampled 1/%d):", XT_ARENA_STAT_STR_STEP);
+    for (i = 0; i < 12; i++) {
+        if (tops[i].count == 0) continue;
+        char clean[XT_ARENA_STAT_STR_SAMPLE + 1];
+        int k;
+        for (k = 0; k < XT_ARENA_STAT_STR_SAMPLE; k++) {
+            unsigned char c = (unsigned char)tops[i].sample[k];
+            if (c == 0) break;
+            // 保留 UTF-8 多字节(>=128),控制字符替换为 '.'
+            clean[k] = (c >= 32 && c != 127) ? (char)c : '.';
+        }
+        clean[k] = '\0';
+        fprintf(stderr, " \"%s\"(len=%llu,x~%llu)", clean,
+                (unsigned long long)tops[i].len,
+                tops[i].count * (unsigned long long)XT_ARENA_STAT_STR_STEP);
+    }
+    fprintf(stderr, "\n");
+    fflush(stderr);
+}
+
+void xt_arena_mark(XTValue phase_val) {
+    arena_stat_init();
+    if (!g_arena_stat.enabled) return;
+    const char* name = "(phase)";
+    if (XT_IS_REAL_PTR(phase_val) &&
+        ((XTObject*)phase_val)->magic == XT_MAGIC &&
+        ((XTObject*)phase_val)->type_id == XT_TYPE_STRING) {
+        XTString* s = (XTString*)phase_val;
+        if (s->data && s->data[0]) name = s->data;
+    }
+    arena_stat_emit_mark(name, g_arena_stat.trace);
+}
+
 // --- 内存管理：Arena 区域分配器实现 ---
 
 /**
  * @brief 创建新内存区域(C 内部入口,按原始字节数)
  */
 XTArena* xt_arena_new_raw(size_t size) {
+    arena_stat_init();
     XTArena* arena = (XTArena*)malloc(sizeof(XTArena));
     if (!arena) return NULL;
     
@@ -1339,6 +1728,7 @@ void* xt_arena_alloc_raw(size_t size) {
     
     // 对齐到 8 字节，确保现代 CPU 访问效率及兼容性
     size = (size + 7) & ~7;
+    arena_stat_note_alloc(size);
     
     // 如果当前块空间不足，自动开辟新块并挂载到链表
     if (g_current_arena->offset + size > g_current_arena->size) {
@@ -1348,7 +1738,7 @@ void* xt_arena_alloc_raw(size_t size) {
         XTArena* new_block = xt_arena_new_raw(next_size);
         if (!new_block) { fprintf(stderr, "Fatal error: out of memory (Arena raw expand)\n"); exit(1); }
         
-        // 关键修复：为了保持用户持有的 arena 句柄（池）始终有效且能销毁整个链表，
+    // 关键修复：为了保持用户持有的 arena 句柄（池）始终有效且能销毁整个链表，
         // 我们将当前块的内容“推”到新块中，而让 g_current_arena 始终作为活跃的“头部”。
         
         // 交换 buffer 和元数据 (跳过 header，保持 g_current_arena 的 header 状态)
@@ -1379,6 +1769,7 @@ void* xt_arena_alloc_raw(size_t size) {
  */
 void* xt_arena_alloc(size_t size, uint32_t type_id) {
     void* ptr = xt_arena_alloc_raw(size);
+    arena_stat_note_obj(size, type_id);
     XTObject* obj = (XTObject*)ptr;
     // 使用特殊计数值，使 xt_release 跳过释放逻辑
     atomic_init(&obj->ref_count, XT_REF_COUNT_IMMORTAL); 
@@ -1415,6 +1806,8 @@ void xt_arena_restore(XTArena* arena) {
  */
 XTValue xt_arena_destroy(XTArena* arena) {
     if (!arena) return XT_NULL;
+    arena_stat_init();
+    if (g_arena_stat.enabled) arena_stat_print(arena);
     
     // 如果销毁的是当前正在使用的 Arena，先解除绑定
     // 此后新分配将回退到 malloc
@@ -3039,6 +3432,7 @@ _slow:;
     if (len1 > 0) memcpy(res->data, s1->data, len1);
     if (len2 > 0) memcpy(res->data + len1, d2, len2);
     res->data[total_len] = '\0';
+    arena_stat_note_string(res->data, total_len, 1);
     return res;
 }
 

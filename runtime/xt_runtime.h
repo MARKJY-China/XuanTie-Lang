@@ -561,6 +561,9 @@ XTArena* xt_arena_new(XTValue size_val);
 void* xt_arena_alloc(size_t size, uint32_t type_id);
 /// 诊断/测试用:返回当前头块容量(标记整 XTValue);不对外提供用户 API
 XTValue xt_arena_capacity(XTArena* arena);
+/// 诊断/剖析用:记录编译阶段快照(名称为玄铁字符串,阶段名建议 ASCII);
+/// 仅当环境变量 XT_ARENA_STATS=1 或 XT_ARENA_TRACE=1 时生效。
+void xt_arena_mark(XTValue phase_val);
 XTValue xt_arena_use(XTArena* arena);
 XTValue xt_arena_destroy(XTArena* arena);
 XTArena* xt_arena_disable(void);

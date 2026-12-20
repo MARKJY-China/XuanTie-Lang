@@ -8,6 +8,13 @@
 
 > 2026-12-18：铸造厂 IDE 已迁出至独立仓库 **https://github.com/MARKJY-China/XuanTie-Foundry**；本仓库不再包含 `ide/`（已在 `.gitignore` 排除），铸造厂版本与变更史见该仓库 `versionLog.md`。以下历史记录中涉及铸造厂/IDE 的内容仅作存档。
 
+## v1.0-rc.7-dev.3 (2026-12-21)
+
+- **M1 编译期内存观测（默认关闭，不影响产物）**：runtime 新增 `XT_ARENA_STATS=1` / `XT_ARENA_TRACE=1`，在 Arena 销毁时输出容量/已用/块数/分配次数/对象类型/大小分桶/Top 分配尺寸/字符串长度分布/new-vs-concat/内容抽样 Top；编译器新增 `xt_arena_mark` 与 12 个阶段标记（`01-init`…`12-link`）。新增 `tools/mem_probe.ps1`（min/self 场景，WS/Private/子进程峰值，`-MaxPrivateMB`/`-MaxWsMB`/JSON）与 Windows CI 最小编译内存门禁（Private ≤256MB）。详见 `docs/编译内存优化-M1报告.md`。
+- **M1 关键发现（自编译 `玄铁.xt`）**：Arena used **8204.96MB**（cap 8257.31MB，257 块，2.659 亿次分配）；其中字符串 **1.325 亿个**——`XTString` 对象 6066.22MB + 数据 1361.33MB = 约 **90.5%**；分阶段：预扫描 +4511.53MB（+7676 万串）、代码生成 +3331.80MB（+5135 万串）、解析 +247.38MB、IR 拼接 +72.92MB。Top 字符串全部是字段名/字面量（读取位置、当前字符、字符列表、类型表、符号表、作用域声明栈、`""`、`.` 等）。根因：`编译.xt` 字符串字面量分支与 `获取字符串对象()`（成员访问/字典键，23 处）每次求值都发 `xt_string_new_len`；runtime 无缓存/驻留，每个字段访问都新建 48B `XTString`+数据并由 Arena 保留。对照 rc.6（同口径插桩 s1）：used 4005.31MB、字符串 6252.86 万；回归 +4.2GB 中约 91% 是字符串、99.5% 来自 `xt_string_new_len`（concat 基本不变），集中在预扫描（+2.85GB）与代码生成（+1.26GB）。
+- **M2 下一步**：P0 字符串字面量运行时缓存/驻留（同一 `@str.N` 只建一次，GSC 同步，保持 DDC），预计把自编译 Arena 从 8.2GB 压至约 1.2–1.8GB；P1 成员键免分配查找；P2 concat/容器。计划与优先级已更新至 `docs/编译内存优化计划.md`。
+- **验证**：自举链 GSC→s1→s4 通过，s1 md5 `7273DFA92C0D5A19CB80A5329385A47D`（2,762,235 B），固定点 s2=s3=s4 md5 `61335897F64FD1C84F32363749926DBF`（4,613,580 B）；`Test/235` 与全量回归 **232/232**（含内存泄漏预检）；字符流/语法/ABI/库/C ABI/中文 TEMP 门禁通过；`tools/mem_probe.ps1` 最小编译 Private **71.3MB**（门禁 ≤256MB PASS）、自举 WS 8472.1MB / Private 8520.4MB / 含 clang 8985.2MB；`stamp-guide` 通过。按既有批准暂不覆盖 `build/dist`。
+
 ## v1.0-rc.7-dev.2 (2026-12-21)
 
 - **Arena FFI 标记整修复（编译期内存）**：`外 函` 整参数统一以标记 `XTValue((n<<1)|1)` 传入（NUI/HTTP 桥用 `XT_TO_INT` 解码），但 `xt_arena_new` 原按原始 `size_t` 接收，`xt_arena_new(1073741824)` 实际收到 2,147,483,649 字节（约 2GB 而非 1GB），最小编译也提交约 2GB。现 `xt_arena_new(XTValue)` 按标记整解码，C 内部创建/扩容改用 `xt_arena_new_raw(size_t)`；新增诊断用 `xt_arena_capacity` 与 `Test/235_外函标记整与竞技场容量.xt`（申请 4096 字节容量精确为 4096）。

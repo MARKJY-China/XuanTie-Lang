@@ -71,6 +71,12 @@ jobs:
         shell: bash
         run: bash tools/bootstrap_check.sh
 
+      # 编译期内存门禁(M1):放在本步的固定成本极小(最小编译约 1s),但能立即抓住
+      # xt_arena_new 标记整误分配 / 初始 Arena 膨胀回潮(修复前 Private 约 2GB,修复后约 71MB)。
+      - name: "编译期内存门禁(最小编译 Private 峰值上限,防 Arena 误分配回归)"
+        shell: pwsh
+        run: pwsh -NoProfile -File tools/mem_probe.ps1 -Xtc build/xtc_s4.exe -Scenario min -MaxPrivateMB 256
+
       # 字符流库 Windows 门禁:编译层验证(本仓库唯一能自动覆盖 Windows 控制台后端的门禁;
       # 真实控制台 TUI 交互需人工在 Windows Terminal 验收,CI 不起交互窗口)。
       # 用 Python 脚本而非 bash 一行:subprocess 以 Unicode 传中文路径/参数,三平台同一口径;
