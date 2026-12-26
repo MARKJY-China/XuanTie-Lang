@@ -69,8 +69,8 @@ GSC(Go 种子编译器)可执行文件永远命名为 `xt_gsc.exe`;XTC(玄铁自
 
 # Commit Message Format (永久规矩,2026-09-26 用户立;2026-12-26 依 Issue #196 修订)
 提交信息的**第一行是 title,必须简洁清晰**,格式为 `类型标识(范围): 一句话说明这次提交主要做什么`。
-- 类型标识用:`fix` / `feat` / `docs` / `refactor` / `perf` / `test` / `chore` / `build` 等(冒号后留一个空格)。
-- **必须带范围 scope**:纯编译器/运行时改动写 `feat(compiler): …` / `fix(runtime): …`;其他模块写对应范围(如 `feat(nui):`、`fix(lsp):`、`feat(ide):`、`docs:`);禁止把编译器/运行时与 NUI/LSP/文档混在同一个提交里导致 Release 变更摘要无法界定范围。
+- 类型标识用:`fix` / `feat` / `perf` / `refactor` / `docs` / `test` / `build` / `ci` / `chore` / `release`(冒号后留一个空格;清单外类型须先修订本节再使用)。
+- **必须带范围 scope(所有类型，含 `docs`/`ci`/`chore`/`release`)**:纯编译器/运行时改动写 `feat(compiler): …` / `fix(runtime): …`;其他模块写对应范围(如 `feat(nui):`、`fix(lsp):`、`feat(ide):`、`docs(guide):`、`docs(agents):`、`ci(workflow):`、`chore(repo):`、`release(v1.0-rc.6):`);禁止把编译器/运行时与 NUI/LSP/文档混在同一个提交里导致 Release 变更摘要无法界定范围。
 - dev Release 正文的「新增/修复/性能」**只收录**第一行 scope 为 `compiler` 或 `runtime` 且文件命中 `tools/dev-scope.mjs` 的 `feat`/`fix`/`perf` 提交;其余一律归入「其他改动」。
 - **禁止把详细说明塞进第一行**:不写"① … ② … ③ …"式长枚举,不贴数据、不列文件清单、不堆验证证据。
 - 详细说明写在**首行之后的正文**:空一行,再分段列出改动点、根因、验证证据(回归结果、自举链指纹等)。
