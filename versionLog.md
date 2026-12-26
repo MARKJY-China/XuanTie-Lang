@@ -8,6 +8,13 @@
 
 > 2026-12-18：铸造厂 IDE 已迁出至独立仓库 **https://github.com/MARKJY-China/XuanTie-Foundry**；本仓库不再包含 `ide/`（已在 `.gitignore` 排除），铸造厂版本与变更史见该仓库 `versionLog.md`。以下历史记录中涉及铸造厂/IDE 的内容仅作存档。
 
+## v1.0-rc.7-dev.10 (2026-12-26)
+
+- **修复 Darwin ARM64 自举段错误（s1→s2）**：根因是 M2 P2 新增的 `xt_string_concat_values` 变参调用在 GSC/XTC 生成的 LLVM IR 中省略了显式变参函数类型（应为 `i64 (i64, ...)`）。Apple ARM64 ABI 要求变参走栈；省略后 LLVM 按固定参数 ABI 把 4~7 个参数放 x1..x7，而 callee 的 `va_arg` 从栈读取，`xt_obj_to_string` 收到垃圾指针 → EXC_BAD_ACCESS。修复：GSC `compileConcatChain` 与 XTC `编译字符串拼接` 都显式写出 `call i64 (i64, ...) @...`（XTC 侧为 `@"..."`）；同类审计确认 GSC/XTC 另一变参调用 `xt_ffi_printf` 已带显式 `( %XTString*, ...)`；`xentry.ll` 中 2886 处 `concat_values` 调用全部补齐。顺带修正 `[arena] strings` 诊断行两处 `size_t` 的 `%llu` 格式告警。
+- **验证**：Windows 自举链通过，DDC s1 md5 `E9AB7D39E04ACD84E89A05B9B8072204`（2,876,989 B），固定点 s2=s3=s4 md5 `FC98321F4333267CBB11C6E488814338`（4,516,552 B）；全量回归 232/232、当前工作树 NUI 37/37、LSP 82/82+11/11+30/30、语法/ABI 库/C ABI/字符流/中文 TEMP/stamp 全过；`mem_probe` min 67.5MB、s2→s3 WS 435.2MB / Private 454.9MB / 含 clang 943.6MB。macOS 15 ARM64 CI（临时诊断分支）完整自举链通过：s1 `51581C16123D0AD4008D66A786791AB3`（2,300,760 B），s2 `E406EDBDBB60638C4A5F80B41576F2A8`、s3 `912C6FF4B2058022C1287394CA76DB18`、s4 `84BE40219DECF19B396302ECDBEF7FB3`（各 4,995,048 B）；s3/s4 仅 ld64 LC_UUID 相差 49 字节，IR 逐字节一致（DDC 补判通过）；s1→s2 段错误消失，lldb 运行 exit 0。
+- **范围**：仅编译器/运行时/文档；NUI/LSP/Foundry WIP 未纳入。
+
+
 ## v1.0-rc.7-dev.9 (2026-12-26)
 
 - **M2 P1/P2 字符串与拼接优化**：Arena 空串拼接快路径；Arena 短字符串/单字符驻留（覆盖字符遍历、`.截取`、整数/小数转串）与 `xt_string_chars` 容量预分配；XTC+GSC 将 ≥3 操作数 `&` 链降为运行时 `xt_string_concat_values` 一次分配；`写出` 不再逐行拼 `\n`，`xt_array_join_lines` 一次分配输出行，`xt_array_join` 去掉临时缓冲与二次复制；方法/闭包/动态调用签名改数组连接。自编译 Arena 844.79→359.48MB，字符串 7.55M→1.83M，`concat` 5.27M→1.60M；s4 WS 1114.1→599MB / Private 1148.4→635.1MB / 含 clang 1634.3→1109.7MB。
