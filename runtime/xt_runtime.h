@@ -516,6 +516,9 @@ void xt_array_insert(XTValue arr_val, XTValue index_val, XTValue value);
 XTValue xt_array_contains(XTValue arr_val, XTValue element);
 XTValue xt_array_find(XTValue arr_val, XTValue element);
 XTString* xt_array_join(XTValue arr_val, XTString* sep);
+/// 编译器输出行连接(M2 P2):元素以 "\n"+sep 连接并在末尾补 "\n",一次分配;
+/// 参数为数组 XTValue 与分隔串 XTValue(字),返回 XTString*(字)。
+XTString* xt_array_join_lines(XTValue arr_val, XTValue sep_val);
 XTValue xt_array_slice(XTValue arr_val, XTValue start_val);
 /// 数组.截取(起, 止):左闭右开,负数 end 表示到末尾(issue #184)
 XTValue xt_array_slice_range(XTValue arr_val, int64_t start, int64_t end);
@@ -525,6 +528,12 @@ XTValue xt_array_range(XTValue start_val, XTValue end_val);
 XTValue xt_dict_new(size_t capacity);
 /// 设置字典中的键值对
 void xt_dict_set(XTValue dict_val, XTValue key, XTValue value);
+/// 编译器变量类型表的撤销日志快照(仅 Arena 字典):begin 记录后续 set/remove 的旧值,
+/// rollback 按逆序撤销并弹出该快照;用于 if 分支类型细化恢复,避免整表复制。
+void xt_dict_snapshot_begin(XTValue dict_val);
+void xt_dict_snapshot_rollback(XTValue dict_val);
+/// 编译器块级删除键(避免 GSC 不支持 字典.删 方法):直接调用 xt_dict_remove。
+void xt_dict_del_key(XTValue dict_val, XTValue key);
 /// 获取字典中键对应的值
 XTValue xt_dict_get(XTValue dict_val, XTValue key);
 /// 检查字典是否包含特定键
@@ -625,6 +634,9 @@ XTValue xt_convert_to_string(XTValue val);
 
 /// 连接两个字符串，返回新字符串
 XTString* xt_string_concat(XTString* s1, XTString* s2);
+/// 多操作数字符串拼接(M2 P2):count 个 XTValue 依次转字符串后一次性建结果串,
+/// 避免 a & b & c 链每步产生中间字符串;count 后为 count 个 XTValue 变参。
+XTValue xt_string_concat_values(int64_t count, ...);
 /// 截取子字符串
 XTString* xt_string_substring(XTString* s, int64_t start, int64_t end);
 /// 检查字符串是否包含子串

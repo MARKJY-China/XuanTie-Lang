@@ -147,6 +147,10 @@ func NewLLVMCompiler(program *ast.Program) *LLVMCompiler {
 	// 文件.删(路径):带重试的删除,结果容器带错误(与自举编译器一侧对齐)
 	c.symbolTable["文件.删"] = SymbolInfo{AddrReg: "@\"xt_file_delete\"", IsGlobal: true, Type: "i64"}
 	c.declaredGlobals["文件.删"] = true
+	c.symbolTable["文件.复制"] = SymbolInfo{AddrReg: "@\"xt_file_copy\"", IsGlobal: true, Type: "i64"}
+	c.declaredGlobals["文件.复制"] = true
+	c.symbolTable["文件.建目录"] = SymbolInfo{AddrReg: "@\"xt_dir_make\"", IsGlobal: true, Type: "i64"}
+	c.declaredGlobals["文件.建目录"] = true
 	for name, symbol := range map[string]string{
 		"进程.启动": "xt_process_start", "进程.写": "xt_process_write",
 		"进程.刷新": "xt_process_flush", "进程.关闭输入": "xt_process_close_input",
@@ -322,6 +326,7 @@ func (c *LLVMCompiler) Compile() string {
 	res.WriteString("declare i8* @xt_result_new(i32, i8*, i8*)\n")
 	res.WriteString("declare i32 @xt_ffi_printf(%XTString*, ...)\n")
 	res.WriteString("declare %XTString* @xt_string_concat(%XTString*, %XTString*)\n")
+	res.WriteString("declare i64 @xt_string_concat_values(i64, ...)\n")
 	res.WriteString("declare %XTString* @xt_string_substring(%XTString*, i64, i64)\n")
 	res.WriteString("declare i32 @xt_string_contains(%XTString*, %XTString*)\n")
 	res.WriteString("declare i64 @xt_string_replace(i64, i64, i64)\n")
@@ -349,6 +354,8 @@ func (c *LLVMCompiler) Compile() string {
 	res.WriteString("declare i64 @xt_file_read(i64)\n")
 	res.WriteString("declare i64 @xt_file_write(i64, i64)\n")
 	res.WriteString("declare i64 @xt_file_exists(i64)\n")
+	res.WriteString("declare i64 @xt_dir_make(i64)\n")
+	res.WriteString("declare i64 @xt_file_copy(i64, i64)\n")
 	res.WriteString("declare i64 @xt_file_mtime(i64)\n")
 	res.WriteString("declare i64 @xt_utf8_invalid_offset(i64)\n")
 	res.WriteString("declare i64 @xt_file_delete(i64)\n")
@@ -1956,6 +1963,31 @@ func (c *LLVMCompiler) compileExpression(expr ast.Expression) (string, string, s
 					c.emit("  %s = call i64 @xt_file_delete(i64 %s)", res, xtVal)
 					c.emit("  call void @xt_release(i64 %s)", xtVal)
 					return res, "i64", ""
+				} else if e.Member.Value == "复制" {
+					if len(e.Arguments) != 2 {
+						c.addError("文件.复制 需要 2 个参数,实际 %d 个", len(e.Arguments))
+						return "0", "i64", ""
+					}
+					srcReg, srcType, _ := c.compileExpression(e.Arguments[0])
+					srcXt := c.ensureI64(srcReg, srcType)
+					dstReg, dstType, _ := c.compileExpression(e.Arguments[1])
+					dstXt := c.ensureI64(dstReg, dstType)
+					res := c.nextReg()
+					c.emit("  %s = call i64 @xt_file_copy(i64 %s, i64 %s)", res, srcXt, dstXt)
+					c.emit("  call void @xt_release(i64 %s)", srcXt)
+					c.emit("  call void @xt_release(i64 %s)", dstXt)
+					return res, "i64", ""
+				} else if e.Member.Value == "建目录" {
+					if len(e.Arguments) != 1 {
+						c.addError("文件.建目录 需要 1 个参数,实际 %d 个", len(e.Arguments))
+						return "0", "i64", ""
+					}
+					pathReg, pathType, _ := c.compileExpression(e.Arguments[0])
+					xtVal := c.ensureI64(pathReg, pathType)
+					res := c.nextReg()
+					c.emit("  %s = call i64 @xt_dir_make(i64 %s)", res, xtVal)
+					c.emit("  call void @xt_release(i64 %s)", xtVal)
+					return res, "i64", ""
 				}
 			} else if ident.Value == "进程" {
 				require := map[string]int{"启动": 1, "写": 2, "刷新": 1, "关闭输入": 1, "等退出": 1}
@@ -2553,6 +2585,11 @@ func (c *LLVMCompiler) compileExpression(expr ast.Expression) (string, string, s
 		if e.Operator == "或" || e.Operator == "||" {
 			return c.compileLogicalOr(e)
 		}
+		if e.Operator == "&" || e.Operator == "连接" {
+			if ops := collectConcatOperands(e); len(ops) >= 3 {
+				return c.compileConcatChain(ops)
+			}
+		}
 		leftReg, leftType, _ := c.compileExpression(e.Left)
 		rightReg, rightType, _ := c.compileExpression(e.Right)
 
@@ -2866,6 +2903,41 @@ func (c *LLVMCompiler) compileExpression(expr ast.Expression) (string, string, s
 		return "0", "i64", ""
 	}
 	return "0", "i64", ""
+}
+
+// collectConcatOperands 展开左/右结合的 & 链(保持从左到右求值顺序)。
+func collectConcatOperands(e ast.Expression) []ast.Expression {
+	if inf, ok := e.(*ast.InfixExpression); ok && (inf.Operator == "&" || inf.Operator == "连接") {
+		left := collectConcatOperands(inf.Left)
+		right := collectConcatOperands(inf.Right)
+		return append(left, right...)
+	}
+	return []ast.Expression{e}
+}
+
+// compileConcatChain 将 a & b & c ... 降为一次 xt_string_concat_values 调用,
+// 避免每步拼接产生中间字符串(M2 P2)。
+func (c *LLVMCompiler) compileConcatChain(ops []ast.Expression) (string, string, string) {
+	argRegs := make([]string, 0, len(ops))
+	argTypes := make([]string, 0, len(ops))
+	for _, op := range ops {
+		valReg, valType, _ := c.compileExpression(op)
+		xtVal := c.ensureI64(valReg, valType)
+		argRegs = append(argRegs, xtVal)
+		argTypes = append(argTypes, valType)
+	}
+	args := []string{fmt.Sprintf("i64 %d", len(ops))}
+	for _, r := range argRegs {
+		args = append(args, "i64 "+r)
+	}
+	res := c.nextReg()
+	c.emit("  %s = call i64 @xt_string_concat_values(%s)", res, strings.Join(args, ", "))
+	for i, r := range argRegs {
+		if !c.isScalarType(argTypes[i]) {
+			c.emit("  call void @xt_release(i64 %s)", r)
+		}
+	}
+	return res, "i64", ""
 }
 
 func (c *LLVMCompiler) mapOperator(op string) string {
