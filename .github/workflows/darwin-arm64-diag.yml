@@ -1,6 +1,8 @@
 name: darwin-arm64 自举诊断
 
 on:
+  push:
+    branches: [debug/darwin-arm64-diag]
   workflow_dispatch:
 
 permissions:
