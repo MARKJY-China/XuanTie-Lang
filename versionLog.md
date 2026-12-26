@@ -8,6 +8,15 @@
 
 > 2026-12-18：铸造厂 IDE 已迁出至独立仓库 **https://github.com/MARKJY-China/XuanTie-Foundry**；本仓库不再包含 `ide/`（已在 `.gitignore` 排除），铸造厂版本与变更史见该仓库 `versionLog.md`。以下历史记录中涉及铸造厂/IDE 的内容仅作存档。
 
+## v1.0-rc.7-dev.9 (2026-12-26)
+
+- **M2 P1/P2 字符串与拼接优化**：Arena 空串拼接快路径；Arena 短字符串/单字符驻留（覆盖字符遍历、`.截取`、整数/小数转串）与 `xt_string_chars` 容量预分配；XTC+GSC 将 ≥3 操作数 `&` 链降为运行时 `xt_string_concat_values` 一次分配；`写出` 不再逐行拼 `\n`，`xt_array_join_lines` 一次分配输出行，`xt_array_join` 去掉临时缓冲与二次复制；方法/闭包/动态调用签名改数组连接。自编译 Arena 844.79→359.48MB，字符串 7.55M→1.83M，`concat` 5.27M→1.60M；s4 WS 1114.1→599MB / Private 1148.4→635.1MB / 含 clang 1634.3→1109.7MB。
+- **M2 非 Arena 堆审计**：`XT_ARENA_STATS` 新增 `[heap]` 字典/桶/条目/快照审计；用运行时撤销日志快照（`xt_dict_snapshot_*`）替代 `编译若语句` 整表复制；`出作用域` 改按名删除（`xt_dict_del_key` FFI）替代整表重建；`编译函数定义` 改共享外层符号/类型表 + 回滚替代每函数复制；Arena 字典的条目与桶迁入 Arena（普通 ARC 仍 malloc/calloc）；调度器 fiber 池懒初始化。字典条目 4.72M→2.14M、桶 79.11→37.07MB、>256 条大字典 4,955→7；s2→s3 WS **435.1MB** / Private **454.9MB** / 含 clang **938.2MB**；s4 自编译 WS 435.1MB / Private 454.8MB / 含 clang 938.6MB；s1→s2（独立副本实测）WS 485.4MB / Private 517.1MB / 含 clang 1058.5MB；最小编译 8.7MB / **67.5MB**。Arena 外仅余约 7MB。
+- **编译速度**：`pao`/`跑` 未显式传 `-O*` 时默认 `-O0`（显式 `-O*` 优先）；编译驱动改用直接 `文件.复制`/`文件.建目录`（GSC 补齐内置）替代每轮 `cmd /c copy`/`mkdir` 子进程；`XT_ARENA_TRACE` 阶段行增加 `dt/total` 毫秒。Foundry1 `home.xt` 同口径约 3.0s→2.6s，`-O0` 约 1.9s（受环境负载影响有波动）。
+- **验证**：自举链 GSC→s1→s2→s3→s4 通过；DDC s1 md5 `25052445EA5672631DA65323592D167E`（2,878,013 B），固定点 s2=s3=s4 md5 `ACDD2660C459BF81EA593AB97CA2F566`（4,516,552 B）。全量回归 **232/232**；NUI **31/31**；重建 LSP 后 `check-lsp-nui` **82/82**、`check-lsp-issue203` **11/11**、`check-lsp-icons` **30/30**；语法/ABI 库/C ABI/字符流/中文 TEMP 门禁通过；`mem_probe` min Private 67.5MB（≤256MB PASS）、self PASS；`stamp-guide --check` 196 篇通过；`build/dist` 同步并冒烟（`pao` + NUI 窗口示例链接）通过。
+- **范围说明**：本提交仅含编译器/运行时/编译内存文档与 pao 快编说明；工作树中 NUI/LSP/Foundry 开发 WIP 由对应会话另行提交。
+
+
 ## v1.0-rc.7-dev.8 (2026-12-21)
 
 - **M2 P0 字符串字面量运行时缓存（自举峰值 8.5GB → 1.1GB）**：M1 定位到自编译 Arena 中字符串占 90.5%（1.325 亿个），根因是每个字符串字面量与每次成员访问键都发 `xt_string_new_len`。新增 runtime `xt_string_literal_len(data, len, cache)`；XTC（`编译.xt` 字符串字面量分支与 `获取字符串对象`）与 GSC（`compiler/llvm.go`）为每个 `@str.N` 发射 `@strcache.N` 静态 i64 槽并改调缓存 helper，首次求值创建并写入、后续复用。**仅在 Arena 模式缓存**：普通 ARC 程序字面量仍每次新建，保持弱引用归零/类字段默认值等语义（初版全模式缓存导致 17/22/23 三个回归，已修正）。
