@@ -62,16 +62,25 @@ jobs:
           echo "--- end s2_plain.log ---"
           echo "=== lldb run ==="
           lldb --batch \
-            -o "settings set target.env-vars XT_ARENA_TRACE=1" \
-            -o "settings set target.env-vars XT_ARENA_STATS=1" \
+            --one-line-on-crash "thread backtrace all" \
             -o "run" \
-            -o "thread backtrace all" \
-            -o "register read" \
-            -o "quit" \
-            -- "$BUILD/xtc_s1.exe" 铁 "$SRC" -sc "$OUT" > "$SCRATCH/lldb.log" 2>&1
+            -- "$BUILD/xtc_s1.exe" 铁 "$SRC" -sc "$OUT" > "$SCRATCH/lldb_bt.log" 2>&1
           lldb_rc=$?
           echo "lldb_rc=$lldb_rc"
-          echo "--- lldb.log ---"
-          cat "$SCRATCH/lldb.log"
-          echo "--- end lldb.log ---"
+          echo "--- lldb_bt.log ---"
+          cat "$SCRATCH/lldb_bt.log"
+          echo "--- end lldb_bt.log ---"
           exit 0
+
+      - name: 上传诊断产物
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: darwin-arm64-diag
+          if-no-files-found: warn
+          path: |
+            build/xtc_s1.exe
+            temp/_diag_scratch/src/xentry.ll
+            temp/_diag_scratch/s1.log
+            temp/_diag_scratch/s2_plain.log
+            temp/_diag_scratch/lldb_bt.log
