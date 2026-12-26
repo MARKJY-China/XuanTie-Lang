@@ -72,6 +72,10 @@ jobs:
           echo "--- end lldb_bt.log ---"
           exit 0
 
+      - name: 完整自举链验证
+        shell: bash
+        run: bash tools/bootstrap_check.sh
+
       - name: 上传诊断产物
         if: always()
         uses: actions/upload-artifact@v4

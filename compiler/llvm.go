@@ -2931,7 +2931,9 @@ func (c *LLVMCompiler) compileConcatChain(ops []ast.Expression) (string, string,
 		args = append(args, "i64 "+r)
 	}
 	res := c.nextReg()
-	c.emit("  %s = call i64 @xt_string_concat_values(%s)", res, strings.Join(args, ", "))
+	// Apple ARM64 的变参必须走栈；LLVM IR 直接调用需显式写变参函数类型，
+	// 否则 LLVM 会按固定参数 ABI 把参数放寄存器，与 callee 的 va_arg 错位。
+	c.emit("  %s = call i64 (i64, ...) @xt_string_concat_values(%s)", res, strings.Join(args, ", "))
 	for i, r := range argRegs {
 		if !c.isScalarType(argTypes[i]) {
 			c.emit("  call void @xt_release(i64 %s)", r)
