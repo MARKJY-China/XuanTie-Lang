@@ -44,8 +44,8 @@ jobs:
           cp -f xuantie_compiler/*.xt "$SCRATCH/src/"
           cp -f xuantie_compiler/玄铁.xt "$SCRATCH/src/xentry.xt"
           ( cd "$SCRATCH" && "$ROOT/xt_gsc.exe" 铁 "$SCRATCH/src/xentry.xt" ) > "$SCRATCH/s1.log" 2>&1 || { tail -40 "$SCRATCH/s1.log"; exit 1; }
-          S1="$SCRATCH/src/xentry"
-          [ -f "$S1" ] || S1="$SCRATCH/src/xentry.exe"
+          S1="$SCRATCH/xentry"
+          [ -f "$S1" ] || S1="$SCRATCH/xentry.exe"
           [ -f "$S1" ] || { tail -40 "$SCRATCH/s1.log"; echo "s1 not produced"; exit 1; }
           mv -f "$S1" "$BUILD/xtc_s1.exe"
           ls -l "$BUILD/xtc_s1.exe"
