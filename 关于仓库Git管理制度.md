@@ -89,8 +89,10 @@ tag、`versionLog.md`、`MANIFEST`、release workflow 触发的提交属于发�
 ## 7. 提交与署名
 
 - commit 作者使用仓库配置的 GitHub 账号身份（当前 `问号盒 <146653001+MARKJY-China@users.noreply.github.com>`），不得使用第三方组织/无关账号名义；`玄铁社区` 是历史贡献者的提交身份，不再作为本仓库 AI 提交身份；
-- commit subject 使用 `类型: 一句话`（feat/fix/docs/test/ci/chore 等）；正文写清问题、改动、验证；末尾保留由哪个模型/Harness 执行、人工已审核的署名行；
-- 公开 Issue/PR 回复按 `AGENTS.md` 的署名规则附模型、Harness、人工审核状态。
+- commit subject 使用 `类型: 一句话`（feat/fix/docs/test/ci/chore 等）；正文写清问题、改动、验证；正文末尾只写执行者字段 `执行模型：<模型名>（<模型 id> / <制御>）`，**不得写人工审核结论**（commit message 参与哈希，审查状态无法安全落在其中）；
+- 审查状态放可更新层：PR 正文/Review 按 `AGENTS.md`「审查状态记录」写枚举（`已通过` / `部分通过（注明范围）` / `仅实测未读码` / `未审` / `待审` / `不适用`）及范围、审核人、时间；无 PR 的直接推送在关联 Issue/PR 或提交评论记录，不写进 commit message、不为补记录 amend；
+- 公开 Issue/PR 回复按 `AGENTS.md` 的署名规则附模型、制御（Harness）与该回复实际的人工审核状态（枚举，不得默认写「已通过」）；
+- 本文件未写的适用范围与术语（含 fork 草稿分支、`Harness` 中文规范译名「制御」）以 `AGENTS.md` 为准。
 
 ## 8. 执行检查清单
 
@@ -102,4 +104,4 @@ tag、`versionLog.md`、`MANIFEST`、release workflow 触发的提交属于发�
 
 ---
 
-<sub><span style="color:#999">最后更新：2026-11-19</span></sub>
+<sub><span style="color:#999">最后更新：2026-12-26</span></sub>
