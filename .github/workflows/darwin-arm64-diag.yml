@@ -1,0 +1,75 @@
+name: darwin-arm64 自举诊断
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diag:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: 构建 GSC 与 s1,抓取 s1→s2 崩溃栈
+        shell: bash
+        continue-on-error: true
+        run: |
+          set -e
+          ROOT="$PWD"
+          SCRATCH="$ROOT/temp/_diag_scratch"
+          BUILD="$ROOT/build"
+          mkdir -p "$BUILD/runtime" "$SCRATCH/src"
+          echo "=== env ==="
+          uname -a
+          clang --version | head -1
+          gcc --version | head -1
+          which lldb || true
+          echo "=== build GSC ==="
+          go build -o xt_gsc.exe .
+          ls -l xt_gsc.exe
+          echo "=== runtime objects ==="
+          for f in xt_runtime xt_threadpool xt_net xt_tls xt_process; do
+            clang -O2 -c "runtime/$f.c" -o "$BUILD/runtime/$f.o"
+          done
+          echo "=== s1 ==="
+          cp -f xuantie_compiler/*.xt "$SCRATCH/src/"
+          cp -f xuantie_compiler/玄铁.xt "$SCRATCH/src/xentry.xt"
+          ( cd "$SCRATCH" && "$ROOT/xt_gsc.exe" 铁 "$SCRATCH/src/xentry.xt" ) > "$SCRATCH/s1.log" 2>&1 || { tail -40 "$SCRATCH/s1.log"; exit 1; }
+          S1="$SCRATCH/src/xentry"
+          [ -f "$S1" ] || S1="$SCRATCH/src/xentry.exe"
+          [ -f "$S1" ] || { tail -40 "$SCRATCH/s1.log"; echo "s1 not produced"; exit 1; }
+          mv -f "$S1" "$BUILD/xtc_s1.exe"
+          ls -l "$BUILD/xtc_s1.exe"
+          md5 "$BUILD/xtc_s1.exe" || true
+          SRC="$ROOT/xuantie_compiler/玄铁.xt"
+          OUT="$SCRATCH/s2_diag.exe"
+          echo "=== plain run with XT_ARENA_TRACE/STATS ==="
+          set +e
+          XT_ARENA_TRACE=1 XT_ARENA_STATS=1 "$BUILD/xtc_s1.exe" 铁 "$SRC" -sc "$OUT" > "$SCRATCH/s2_plain.log" 2>&1
+          plain_rc=$?
+          echo "plain_rc=$plain_rc"
+          echo "--- s2_plain.log (tail) ---"
+          tail -60 "$SCRATCH/s2_plain.log"
+          echo "--- end s2_plain.log ---"
+          echo "=== lldb run ==="
+          lldb --batch \
+            -o "settings set target.env-vars XT_ARENA_TRACE=1" \
+            -o "settings set target.env-vars XT_ARENA_STATS=1" \
+            -o "run" \
+            -o "thread backtrace all" \
+            -o "register read" \
+            -o "quit" \
+            -- "$BUILD/xtc_s1.exe" 铁 "$SRC" -sc "$OUT" > "$SCRATCH/lldb.log" 2>&1
+          lldb_rc=$?
+          echo "lldb_rc=$lldb_rc"
+          echo "--- lldb.log ---"
+          cat "$SCRATCH/lldb.log"
+          echo "--- end lldb.log ---"
+          exit 0
