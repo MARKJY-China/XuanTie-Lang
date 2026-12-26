@@ -1915,8 +1915,8 @@ static void arena_stat_print(XTArena* arena) {
             g_arena_stat.str_count, g_arena_stat.str_chars / 1048576.0,
             g_arena_stat.str_new_count, g_arena_stat.str_new_chars / 1048576.0,
             g_arena_stat.str_concat_count, g_arena_stat.str_concat_chars / 1048576.0,
-            g_arena_stat.str_concat_empty_left, g_arena_stat.str_concat_empty_left_chars,
-            g_arena_stat.str_concat_empty_right, g_arena_stat.str_concat_empty_right_chars);
+            g_arena_stat.str_concat_empty_left, (unsigned long long)g_arena_stat.str_concat_empty_left_chars,
+            g_arena_stat.str_concat_empty_right, (unsigned long long)g_arena_stat.str_concat_empty_right_chars);
     fprintf(stderr, "[arena] literal_cache: calls=%llu creates=%llu hits=%llu\n",
             g_arena_stat.lit_calls, g_arena_stat.lit_creates, g_arena_stat.lit_hits);
     fprintf(stderr,
