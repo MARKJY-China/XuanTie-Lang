@@ -24,21 +24,22 @@ v<RC 版本>
 RC/stable 使用正常短版本；dev 使用 `-dev.N` 序号，不写日期/提交。
 ```
 
-- **完整 tag == 编译器版本常量（`xuantie_compiler/玄铁.xt` 的 `设 版本号`）== 包内 `MANIFEST.txt` 的「版本:」行**；正式 tag 不含日期/提交，dev 的 `dev.N` 只用于 dev Release/清单。
+- **完整 tag（rc/stable）== 编译器版本常量（`xuantie_compiler/玄铁.xt` 的 `设 版本号`）== 包内 `MANIFEST.txt` 的「版本:」行**；正式 tag 不含日期/提交。dev 发布版本 `v<base>-dev.<N>` 由 `dev.yml` 从源码本机常量 `v<base>-local-dev.<M>` 推导并在 CI 构建 checkout 临时 patch，不写回源码。
 - 无日期后缀的 tag（如 `v1.0.0`）同样必须与版本常量完全相等。
 - 指纹门禁（`release.yml` 的 publish job）校验：包内「提交:」== tag 指向提交；「版本:」== **完整 tag 名**。不一致直接拒绝发布。
 
 ### dev 版本号
 
 ```
-v<最新已发布 RC 的下一版本号>-dev.<N>
-例：v1.0-rc.7-dev.1
+本机源码常量：v<最新已发布 RC 的下一版本号>-local-dev.<M>
+发布版本号：  v<最新已发布 RC 的下一版本号>-dev.<N>
+例：源码 v1.0-rc.7-local-dev.11；发布 v1.0-rc.7-dev.6
 ```
 
-- **基准版本是“最新已发布 RC 的下一版本号”**：最新已发布 RC 为 `v1.0-rc.6` 时基准是 `v1.0-rc.7`，源码版本常量写 `v1.0-rc.7-dev.<本地序号>`（新基准从 1 起，如 `v1.0-rc.7-dev.1`）；`dev.yml` 直接取常量中的下一版本号，不再自动 +1。
-- 同一基准版本内只递增 `N`；基准版本变化（发布了新的 latest/RC）时基准切到下一版本号，本地 dev 序号与发布 `N` 均从 1 重新计起。
-- 源码常量末尾的本地 dev 序号是开发期标记；发布时的 `N` 由 `dev.yml` 的 meta job 读取 GitHub 滚动 `dev` Release 的 name 后 +1（没有旧 Release 或基准不匹配时从 1 开始）。
-- 由 `dev.yml` 的 build job 在 checkout 后把 `设 版本号` **临时 patch 成该 dev 版本**（仅 CI 工作区，不提交），因此 dev 包内 `-V` 与 MANIFEST 均为 dev 版本。
+- **两套编号不得混用**：`local-dev.<M>` 是维护者本机开发序号，不发布，也不写入公共 `versionLog.md`；本机开发记录写入 `localChangeLog.md`（已加入 `.gitignore`，不入库）。
+- 发布版本 `dev.<N>` 由 `dev.yml` 的 meta job 读取 GitHub 滚动 `dev` Release 的 name 后 +1 生成（没有旧 Release 或基准不匹配时从 1 开始）；源码常量只提供基准版本 `base` 与本地开发序号，不决定发布 `N`。
+- 同一基准版本内本地序号按开发递增、发布 `N` 按已发布 dev Release 递增；基准版本变化（发布了新的 latest/RC）时两者均从 1 重新计起。
+- 由 `dev.yml` 的 build job 在 checkout 后把 `设 版本号` **临时 patch 成发布的 dev 版本**（仅 CI 工作区，不提交），因此 dev 包内 `-V` 与 MANIFEST 均为发布 `dev.N` 版本。
 - 提交第一行必须带 scope（所有类型，含 `docs`/`ci`/`chore`/`release`；类型清单见 `AGENTS.md`「Commit Message Format」）：编译器/运行时改动写 `feat(compiler):` / `fix(runtime):` 等；dev Release 的「新增/修复/性能」只收录 scope 为 `compiler`/`runtime` 且文件命中 `tools/dev-scope.mjs` 的 `feat`/`fix`/`perf` 提交，其余（NUI/LSP/IDE/文档等）归入「其他改动」。
 - 滚动 tag 仍固定为 `dev`（prerelease）；包内 MANIFEST「版本:」== dev 版本，`-V` 显示 `通道=dev`，升级器仍以清单 `commit` 做最强校验。
 - **MANIFEST 区分构建期补丁**：dev 构建临时改动的 `xuantie_compiler/玄铁.xt` 版本号会在清单写成「[构建期补丁]」，并从 dirty 判定中精确剔除；其余未提交文件仍逐行列名。stable/release 无该补丁时保持严格 dirty 口径。

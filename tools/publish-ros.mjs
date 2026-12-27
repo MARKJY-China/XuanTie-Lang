@@ -10,7 +10,7 @@
 //
 // 用法:
 //   node tools/publish-ros.mjs --dir release --version v1.0-rc.4 --channel stable
-//   node tools/publish-ros.mjs --dir artifacts --version v1.0-rc.5-dev.20261119.f00e409 --channel dev
+//   node tools/publish-ros.mjs --dir artifacts --version v1.0-rc.7-dev.6 --channel dev
 //   node tools/publish-ros.mjs --dir release --version v1.1.0-rc.1 --channel rc
 //   node tools/publish-ros.mjs --dir release --version v1.0-rc.4 --dry-run   # 只生成清单,不上传
 //
