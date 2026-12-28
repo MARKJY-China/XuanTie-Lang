@@ -42,7 +42,14 @@ xtc -h | head -3             # 看版本号与提交号
 sudo installer -pkg xuantie_<版本>_darwin_arm64.pkg -target /
 ```
 
-双击安装也可。判断依据:`pkgutil --check-signature` 显示 `Status: no signature`,`spctl --assess --type install` 返回 `rejected source=no usable signature`;被拦源于缺少签名,不是文件损坏。在「系统设置 → 隐私与安全性」里点"仍要打开"即可。
+双击安装也可,但会先被 Gatekeeper 拦一次。实测流程(macOS 27.3.1):
+
+1. 双击后弹出「未打开 "xxx.pkg"」,正文是「Apple 无法验证…是否包含可能危害 Mac 安全或泄漏隐私的恶意软件。」,按钮只有**「完成」与「移到废纸篓」**,没有「仍要打开」;
+2. 打开「系统设置 → 隐私与安全」,滚到底部「安全性」区域,会出现一条**「已阻止 "xxx.pkg" 以保护 Mac」**,右侧按钮为**「仍要打开」**;
+3. 点「仍要打开」并完成指纹/密码认证;
+4. 重新双击该 pkg,进入安装向导。
+
+判断依据:`pkgutil --check-signature` 显示 `Status: no signature`,`spctl --assess --type install` 返回 `rejected source=no usable signature`。拦下源于缺少签名,不是文件损坏;把这一条与「执行位丢失(Permission denied)」区分开,两者现象不同。
 
 卸载(目录、PATH 项、四个组件的安装回执都要清,否则残留会干扰后续判断):
 
