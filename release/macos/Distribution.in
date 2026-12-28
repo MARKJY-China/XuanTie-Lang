@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 玄铁 macOS 安装包描述。@VER@ 由 release/make_macos_pkg.sh 替换为发行版本。 -->
+<installer-gui-script minSpecVersion="1">
+  <title>玄铁语言工具链</title>
+
+  <!-- customize="always":始终显示"自定安装"页,让用户知道自己装了什么。
+       若希望退回"不给选择"的传统体验,把 always 改成 never 即可,其余不受影响。 -->
+  <options customize="always" require-scripts="false" hostArchitectures="arm64"/>
+
+  <!-- 安装向导里的"重要说明"页(不是 license,无需点同意) -->
+  <readme file="readme.txt" mime-type="text/plain"/>
+
+  <choices-outline>
+    <line choice="core"/>
+    <line choice="lsp"/>
+    <line choice="tiepm"/>
+    <line choice="docs"/>
+  </choices-outline>
+
+  <!-- 编译器与标准库:其余组件都依赖它,强制勾选且不可取消 -->
+  <choice id="core" title="编译器与标准库（必需）"
+          description="xtc 编译器驱动、lib 标准库、runtime 运行时。其余组件均依赖它，不能取消。"
+          selected="true" enabled="false">
+    <pkg-ref id="com.markjy.xuantie.core"/>
+  </choice>
+
+  <choice id="lsp" title="语言服务器 xt_lsp"
+          description="供编辑器和 IDE 使用的 LSP 服务，约占 2.3 MB。不装则只保留命令行编译器。"
+          selected="true">
+    <pkg-ref id="com.markjy.xuantie.lsp"/>
+  </choice>
+
+  <choice id="tiepm" title="包管理器 tiepm"
+          description="安装与管理玄铁第三方包，约占 0.4 MB。"
+          selected="true">
+    <pkg-ref id="com.markjy.xuantie.tiepm"/>
+  </choice>
+
+  <choice id="docs" title="文档与示例"
+          description="GUIDE 语言手册、examples 示例工程、README 与构建清单，约占 1 MB。"
+          selected="true">
+    <pkg-ref id="com.markjy.xuantie.docs"/>
+  </choice>
+
+  <pkg-ref id="com.markjy.xuantie.core" version="@VER@" onConclusion="none" auth="Root">core.pkg</pkg-ref>
+  <pkg-ref id="com.markjy.xuantie.lsp" version="@VER@" auth="Root">lsp.pkg</pkg-ref>
+  <pkg-ref id="com.markjy.xuantie.tiepm" version="@VER@" auth="Root">tiepm.pkg</pkg-ref>
+  <pkg-ref id="com.markjy.xuantie.docs" version="@VER@" auth="Root">docs.pkg</pkg-ref>
+</installer-gui-script>
