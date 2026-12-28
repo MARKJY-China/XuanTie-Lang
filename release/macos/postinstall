@@ -1,0 +1,24 @@
+#!/bin/sh
+# 玄铁 macOS 安装包的安装后脚本(pkgbuild --scripts 调用,以 root 运行)。
+#
+# 职责只有两件:
+#   1. 写 /etc/paths.d,让登录 shell 的 path_helper 把工具链目录拼进 PATH;
+#   2. 去掉下载带来的隔离标记,装完即可直接运行。
+#
+# 不碰 ~/.tiepm、不改用户 shell 配置。注意 GUI 应用(双击启动)不读 /etc/paths.d,
+# 其 PATH 是 launchd 默认值,需在应用自身设置里显式指向 /usr/local/xuantie/xtc。
+set -e
+
+# 1) PATH
+mkdir -p /etc/paths.d
+printf '/usr/local/xuantie\n' > /etc/paths.d/xuantie
+chmod 644 /etc/paths.d/xuantie
+
+# 2) 隔离标记(未签名分发时,下载的二进制会带 com.apple.quarantine)
+for f in xtc xt_lsp tiepm; do
+  if [ -e "/usr/local/xuantie/$f" ]; then
+    xattr -d com.apple.quarantine "/usr/local/xuantie/$f" 2>/dev/null || true
+  fi
+done
+
+exit 0

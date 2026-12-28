@@ -77,6 +77,8 @@ history.md
 !/release/xuantie_setup.iss
 !/release/RELEASE_*.md
 !/release/ChineseSimplified.isl
+!/release/make_macos_pkg.sh
+!/release/macos/
 release_manifest.md
 /*.c
 /*.xt
