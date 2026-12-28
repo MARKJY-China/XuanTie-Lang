@@ -92,8 +92,8 @@
 外 函 XT_DrawRectangleLines(x: 整, y: 整, w: 整, h: 整, r: 整, g: 整, b: 整, a: 整): 空
 外 函 XT_DrawRectangleRounded(x: 整, y: 整, w: 整, h: 整, roundPct: 整, r: 整, g: 整, b: 整, a: 整): 空
 外 函 XT_DrawRectangleRoundedLines(x: 整, y: 整, w: 整, h: 整, roundPct: 整, lineThick: 整, r: 整, g: 整, b: 整, a: 整): 空
-外 函 XT_DrawCircle(cx: 整, cy: 整, radius: 整, r: 整, g: 整, b: 整, a: 整): 空
-外 函 XT_DrawCircleLines(cx: 整, cy: 整, radius: 整, r: 整, g: 整, b: 整, a: 整): 空
+外 函 XT_DrawCircle(cx: 整, cy: 整, radius: 小数, r: 整, g: 整, b: 整, a: 整): 空
+外 函 XT_DrawCircleLines(cx: 整, cy: 整, radius: 小数, r: 整, g: 整, b: 整, a: 整): 空
 外 函 XT_DrawEllipse(cx: 整, cy: 整, rh: 整, rv: 整, r: 整, g: 整, b: 整, a: 整): 空
 外 函 XT_DrawTriangle(x1: 整, y1: 整, x2: 整, y2: 整, x3: 整, y3: 整, r: 整, g: 整, b: 整, a: 整): 空
 外 函 XT_DrawPoly(cx: 整, cy: 整, sides: 整, radius: 整, rotation: 整, r: 整, g: 整, b: 整, a: 整): 空
@@ -546,7 +546,7 @@
 // 参数 b: 整 — 蓝色分量 0–255
 // 参数 a: 整 — 不透明度 0–255（255=完全不透明）
 // 返回: 无
-公 函 绘圆(cx, cy, 半径, r, g, b, a) {
+公 函 绘圆(cx: 整, cy: 整, 半径: 小数, r: 整, g: 整, b: 整, a: 整) {
     XT_DrawCircle(cx, cy, 半径, r, g, b, a)
 }
 
@@ -560,7 +560,7 @@
 // 参数 b: 整 — 蓝色分量 0–255
 // 参数 a: 整 — 不透明度 0–255（255=完全不透明）
 // 返回: 无
-公 函 绘圆线(cx, cy, 半径, r, g, b, a) {
+公 函 绘圆线(cx: 整, cy: 整, 半径: 小数, r: 整, g: 整, b: 整, a: 整) {
     XT_DrawCircleLines(cx, cy, 半径, r, g, b, a)
 }
 
